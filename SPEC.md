@@ -1,94 +1,154 @@
-# Data Collector (DC) — Specification v2
+# Data Collector: specification
 
-Contract baseline: 23 October 2026; collection scope updated 8 November 2026, Asia/Bangkok. The current 1-minute profile is runnable on the integration branch. [PLANS.md](PLANS.md) records current evidence and the separate production gates. The [reviewed handoff snapshot](docs/v2/HANDOFF_BASELINE.md) is historical. This specification does not deploy a service.
+Data Collector (DC) records public crypto market data that cannot be downloaded later. This document says what the two live paths write and what you can rely on. The words *minute slot*, *gap* and *event stream* are defined in the [glossary](GLOSSARY.md).
 
-## 1. Outcome and scope
-
-The current collection scope is the self-contained [8 November collection decision](docs/COLLECTION_SCOPE.md). It supersedes the 31 October 100 ms scope ([archived](docs/v2/history/COLLECTION_SCOPE_2026-10-31.md)), the earlier full multi-product queue and historical capability profiles. Record live everything that has no free history, on one 1-minute grid fired at :00 UTC and shared by every venue, plus three event streams. Preserve exact native bytes, send/receive/venue times, metadata history and explicit gaps; a missed minute is a recorded gap and is never backfilled. Derived snapshots, replay products and VPS setup are outside this implementation goal; their contracts below remain for later consumers.
-
-Research covers Deribit BTC/ETH options and volatility and Binance USDⓈ-M perp stat arb; trading cost comes from Bybit and Binance. Order-book microstructure is out of scope, so no 100 ms stream is recorded.
-
-| Venue | Selected capture |
+| Question | Document |
 |---|---|
-| Deribit | Each minute: `ticker.<name>.agg2` for every BTC/ETH inverse option and dated future through a WS sampler that writes the last raw value per instrument (stale if received before the current subscribe ACK); futures book summary; indexes `btc_usd`, `eth_usd`, `usdt_usd`, `btc_usdt`, `eth_usdt`; DVOL; BTC/ETH-PERPETUAL ticker |
-| Binance USDⓈ-M | Each minute: REST depth limit 20 and open interest for about 100 configured symbols, guarded on `x-mbx-used-weight-1m`. Event stream: all-symbol `!forceOrder@arr` on `/market`, limited by Binance to at most one liquidation per symbol per second |
-| Bybit | Each minute: option tickers per base coin; order book limit 25 for about 100 near-ATM short-dated options; BTC/ETH perp ticker. Event streams: option `publicTrade.<baseCoin>` and `allLiquidation.<symbol>` for the hedge perps. Daily: option settlement from `/v5/market/new-delivery-price`; risk-limit tiers on change |
+| What is recorded, and why? | [Collection scope](docs/COLLECTION_SCOPE.md) |
+| Where does each feed come from, and what was left out? | [Feeds](docs/FEEDS.md) |
+| How do I run it and read the data back? | [Running](docs/RUNNING.md) |
+| What must pass before it runs unattended? | [Acceptance](docs/ACCEPTANCE.md) |
+| What has been observed so far? | [Plans](PLANS.md) |
+| Why a minute grid and not full order books? | [ADR 0001](docs/adr/0001-minute-grid-instead-of-continuous-books.md) |
 
-Instrument metadata for all three venues is stored when it changes. Every 100 ms book and ticker stream (Deribit option book/ticker/trades, Binance bookTicker, depth20@100ms and aggTrade, the Bybit option ticker WebSocket) is `not_enabled`, as are Deribit USDC linear options, full-depth and diff books, REST book seeds, Deribit spot/combos, Binance spot/COIN-M/options, Bybit spot/inverse/spreads/RPI and Bybit option depth beyond the about 100 selected options. Their individual reasons remain visible in [FEEDS.md](docs/FEEDS.md). Downloadable bars, trades, funding and reference history use the sources listed in the collection decision; they are not additional live jobs. Do not substitute marks for absent quotes.
+## 1. Rules for all data
 
-The feed catalogue is normative for identity, routes and capability. Selection does not assert runtime readiness. Earlier measured 100 ms runs retain their original feed meaning and do not certify the minute profile.
+- **Keep the venue's exact bytes.** Each reply or message is stored as it arrived, next to its receive time. Prices keep the venue's own digits.
+- **Save first, then count.** Data counts as recorded only after the operating system confirms that it is on the disk (`fsync`).
+- **Write every gap down.** A missed minute or a lost connection is recorded with its reason. It is never filled in later, not even when the venue offers the data.
+- **Never change a finished file.** Files are published once, with checksums. A second write with different bytes is an error.
+- **Never invent a quote.** A missing quote stays missing. A mark price or a last trade does not replace it.
+- **Keep secrets out.** Every feed is public. No key or token is needed or stored.
 
-## 2. Project name
+## 2. Minute grid
 
-The product is **Data Collector**, abbreviation **DC**. The distribution and its command are `data-collector`, and the package is `data_collector`. The original Deribit REST program was removed in version 0.2.0. Its code, and the reader for the archives it wrote, are at the tag `pre-cleanup-2026-11`. Keep those archives read-only in place.
+`minute-capture` works through the UTC minutes one after another. Each minute is one slot, and every slot gets an index, also when nothing was recorded.
 
-## 3. Universe, instruments and metadata
+### One slot
 
-Instrument key is `(venue, environment, native_product, native_symbol, listing_incarnation)`. Alias/base/quote/settlement/underlying are attributes, not the key. Record routing/actual matching venue, contract size/multiplier, inverse or linear, price and quantity units, tick/lot, expiry/strike/right, combo legs/ratios, states and supported feed profiles. All numerics retain native strings/lexemes in raw; derived decimal arithmetic uses explicit units.
+1. At :00 the grid stores the last Deribit ticker of every BTC and ETH inverse option and dated future. A WebSocket connection keeps these up to date between the minutes.
+2. It sends about 315 requests to the three venues. Each request is tried once. The deadline is 20 seconds after :00.
+3. It writes the slot's files and then adds them to the journal of that hour. Only then does it move on to the next slot.
 
-Discovery stores raw pages/cursors/status and a versioned universe with selected/excluded/reason lists. Bootstrap complete pagination, then reconcile lifecycle notifications immediately. Poll discovery every 60s where no authoritative lifecycle feed exists; Deribit uses `instrument.state.{kind}.{currency}` with a slower 300s REST audit to respect its documented collection guidance. No listing stream means `poll_observed`, not instant discovery. Empty/unrecognized discovery cannot erase the last known universe; mark discovery unhealthy, retain the previous list as stale and report uncertainty. Rate-budget inability to finish a poll becomes a visible overdue event. Discovery and instrument metadata for all three venues are stored append-only when they change. The 1-minute Deribit sampler follows the [minute metadata schedule](docs/COLLECTION_SCOPE.md#open), subscribes newly discovered instruments and retires expired options at 08:00 UTC with recorded controls. The 300-second Deribit REST audit, 120-second listing deadline and Bybit PreLaunch rules described for v2 discovery apply to the earlier 100 ms profile. Delist/state/tick changes retire or reset the affected stream at the observed time. Unknown symbol or product identity is quarantined, never guessed from host or symbol substring alone.
+A slot that starts 1 second or more late is a gap with reason `missed_boundary`. After a restart, every minute that passed in the meantime becomes such a gap. A slot that was cut off by a crash keeps what was saved and is marked `interrupted`.
 
-Point-in-time metadata is append-only bitemporal: `observed_at_receive`, `effective_at` when supplied, acquisition time, source raw ID, revision, superseded version. Historical REST imports keep their later acquisition time. Receive-time replay cannot treat them as information known before acquisition. Maintain settlement/funding revision histories; distinguish predicted, currently published and realized rates. Record null for unavailable fields and provide a field-capability reason.
+### The index
 
-## 4. Capture contract and adapter boundary
+`index.jsonl` holds one line with every request the slot should have made and its outcome:
 
-Adapters implement `discover`, `plan_subscriptions`, `classify_message`, `bootstrap`, `apply`, `health`, `reconcile` and bounded `backfill`. They emit native identity/timestamps/sequence information without mutating the raw payload. The common supervisor owns quotas, write acknowledgements, clock state and lifecycle; no adapter bypasses the durable writer or writes directly to analytics tables. One failing venue has no global restart authority.
+| Outcome | Meaning |
+|---|---|
+| `ok` | a complete and valid reply |
+| `error` | a reply that is not usable, or a failed connection |
+| `timeout` | no complete reply in time |
+| `missed` | the request was never sent |
 
-State machine per feed/instrument: `discovering → subscribing → bootstrapping → live`; failures lead to `invalid → resyncing → bootstrapping`, with `retired` for delisting. A subscription ACK is necessary but not a book snapshot. New connection/session or reset always has its own epoch; a book is live only after the feed's specific anchor and continuity rules pass. No-sequence feeds have `health_only` continuity confidence, never `sequence_proven`.
+`gap` is true when the slot holds no reply body and no ticker. `gap_reason` says why. The index also lists the Bybit options chosen for order books, coins for which no choice was possible, the Binance symbols, and the Binance request budget used. Version 2 of the index is written today. Version 1 is still read.
 
-Archive these records:
+### Deribit tickers
 
-- `ws_message`: original application-message bytes, including combined wrapper/arrays and within-message order, opcode/text-or-binary, body hash, stream route and arrival identity. This is lossless application payload, not a claim to record TLS packets or WebSocket fragmentation/compression on the wire.
-- `rest_response`: exact response bytes, request method/path/params, start/receive/acquisition times, attempt, HTTP/API status, relevant headers and body hash. All attempts/errors remain present.
-- `control`: connect/disconnect, ACK/reject, heartbeat/test response, subscription/universe changes, cutoff-close/failure and validity-correction records, reset/resync, capacity/clock/disk events, writer loss/recovery and graceful stop.
-- `metadata_version`, `coverage_event`, `checkpoint`: indexed derivations that point to raw sources. Indexes may be rebuilt; they are not substitutes for source bodies.
+Every instrument in the sampler has a status:
 
-Envelope schema `dc.raw/2` requires capture/process/session IDs, connection ordinal and monotonically increasing receive sequence, UTC receive time, local monotonic nanoseconds and clock epoch, actual native timestamp fields with units/precision, native sequence/checksum fields, venue/environment/product/profile, universe/metadata/config/source-bundle hashes and raw-byte encoding. A multi-symbol message has connection/channel identity plus child identities in an index. Retain whole messages outside requested universe if a shared stream delivers them; expose routing exclusions in derived coverage. Secrets/auth tokens/notification URLs never enter payload journals: archive a redacted auth control record rather than credentials. Public subscription payloads remain exact.
+| Status | Meaning |
+|---|---|
+| `ok` | the last ticker came over the current connection, after its subscription was confirmed |
+| `stale` | the last ticker came from an earlier connection or before the confirmation |
+| `missing` | no ticker yet since the grid started or the instrument was listed |
 
-## 5. Ordering, bootstrap and failure rules
+The instrument list is read at the start and then every minute. New listings are subscribed on the open connection. Expired ones are unsubscribed at their own expiry time, and both the request and the answer are stored. A new version of the list is stored only when it changes.
 
-Feed-specific rules in [FEEDS.md](docs/FEEDS.md) override any generic assumption. Absolute L2 quantities replace a level; zero deletes where the native feed specifies it. Never sum duplicate snapshots or treat a truncated top-N snapshot as a delta. Preserve duplicate/out-of-order native messages in raw; only the derived state machine rejects/deduplicates them with a recorded reason.
+### Bybit options with order books
 
-Book reset clears the previous epoch. A sequence hole invalidates from the last provably continuous position to a new accepted anchor. Reconnect does not repair missing history. A REST seed obtained later is valid for recovery from its own acquisition/bridge point, not for retroactively filling the gap. Archive REST request and response plus buffered WS positions and chosen bridge. Timeout, bounded-buffer overflow, conflicting same-ID payloads or inability to prove a bridge causes another resync, never speculative application. If the venue lacks an enforceable predecessor rule, use health-only confidence plus reconciliation; do not invent consecutive sequence semantics.
+The first good reply in each UTC hour fixes the choice for that hour. For each coin, the grid takes the two nearest expiries and picks the 50 options with strikes nearest to the index price. The choice is stored with the index price and checksums of its sources.
 
-Trades use native IDs scoped to native product/instrument/incarnation, event type and sequence domain as documented. Store native side fields, maker flags, RPI/block/liquidation flags and map aggressor only when supported by a versioned rule. Unknown side remains unknown. Bybit `seq` alone is not a trade ID. Binance merged arrays can contain UM and CM; derive identity from `st`, metadata and symbol, using `ps` as pair attribute. Raw keeps both delivery paths; derived dedup is by validated native event identity, not matching timestamps/prices. Conflicting duplicates are evidence, not overwritten. Do not pair trades to book deltas one-to-one or infer cancellations exactly from L2 changes.
+Bybit instruments and risk limits are checked every hour and stored when they change. Option settlement prices are read once a day, from 08:02 UTC, for USDT and USDC options.
 
-Backfill is a separate acquisition lane using the same venue quota pool, raw contracts and lower priority than live bootstrap/recovery. Save exact page bounds/cursors, overlaps, no-progress checks and imported time ranges. It can improve event-time historical analysis but cannot assert a live subscription was continuous. Candles, last trades, marks and midpoints have distinct provenance; no synthetic past quote fills.
+### Binance request budget
 
-## 6. Shared-time snapshots and replay
+Binance counts requests per IP address, and the trading bot will share that address. The grid sends one small request first, reads the used budget from the reply (`x-mbx-used-weight-1m`), and stops at 2,400 minus the 300 kept for the bot. If that first reply does not show the budget, the rest of the minute's Binance requests are held back. A request held back for this reason is `missed`, with its reason in `binance_weight`. The instrument list is checked every hour and stored when it changes.
 
-Default policy **`receive-asof/2`** uses UTC minute cutoffs with durable, immutable cutoff-close records and per-connection admission-position vectors. The normative [snapshot finalization contract](docs/v2/SNAPSHOTS.md) defines monotonic barriers, clock epochs, receipt order, crash recovery and publication. A timestamp predicate alone cannot reconstruct a published snapshot. Messages arriving after its barrier never enter that closed snapshot, even if a backward clock step gives them an earlier UTC label. Future exchange-time reconstruction is a distinct profile.
+### Files
 
-Every snapshot references its close record, admitted/applied positions, original raw/anchor dependencies, metadata/universe version, replay policy and clock state. Replaying raw plus these control records or replaying a checkpoint must produce identical canonical hashes. Within each connection use `receive_seq`, then native child order; never reorder its messages by wall-clock or exchange timestamps. Cross-connection merges use the saved deterministic dependency/tie policy, without claiming exchange causal order. Missing close records, anchors or dependencies cannot yield a valid reconstruction.
+```text
+<data root>/
+  minute-grid.json          next slot to record
+  minutes/YYYY/MM/DD/HHMM/  one slot: index, request context, replies, manifest, Deribit tickers
+  work/                     log of each slot while it is being recorded
+  hourly/YYYY-MM-DD/HH.jsonl  journal: all files of each finished slot
+  daily/YYYY-MM-DD.jsonl.zst  the sealed day, with .manifest.json and .offsite.json beside it
+  deribit-metadata/  deribit-metadata-failures/  deribit-retirements/
+  bybit/  binance/          hourly choices, instrument lists, risk limits, settlement
+  state/                    lock file and rate-limit pauses
+```
 
-Published snapshot bytes are immutable **as-published observations**, not a promise that validity can never be corrected. A subsequently discovered gap appends a durable `validity_correction` with affected stream/position/cutoff bounds, discovery provenance and reason. Verified reads/exports pin a coverage-ledger high-watermark and overlay all corrections through it; they retain invalid/missing rows and expose original and assessed validity. Original bodies are not rewritten or silently removed. Detailed closure, revision and export rules are in SNAPSHOTS.md.
+### Sealing and deleting
 
-A research publication references only committed, hash-verified raw and close records. A live preview is provisional. Publish by5s after cutoff or record an explicit failed/missing closure; never recreate missing historical cutoffs after restart using current market data. Checkpoints every300s and after resync preserve closure and ledger dependencies. An unchanged book can be valid under its declared continuity confidence; absent bid/ask stays null, reference age is independent and marks/last prices never replace quotes.
+A day can be sealed once the grid has passed its last minute. The seal holds the 24 hourly journals and any Deribit list failure or unsubscription that arrived late. The new file is read back and compared before its manifest is written.
 
-Preserve raw UTC and monotonic receipt clocks. Sample offset/uncertainty every60s; any wall-clock step, monotonic regression/reboot or |offset|>100ms invalidates alignment. Recover after two healthy observations in a new clock epoch. Do not reuse a closed UTC cutoff, shift its admission vector or recompute original timestamps. Late discovery of a clock error uses the same correction mechanism; snapshots for missed/ambiguous cutoffs are invalid. Processing lag uses monotonic time within its valid process epoch.
+`minute-prune` deletes minute files, work logs and hourly journals of a sealed day. It first compares each of them with the sealed file. For today and the two days before it, it also needs the checksum of an offsite copy. Instrument lists, choices and settlement files are never deleted.
 
-## 7. Durable archive and bounded resources
+One process owns a data root. Recording, sealing, confirming a copy and deleting all take the same lock, so the last three need the recorder stopped.
 
-Partition by schema/venue/environment/date/session, not by mutable instrument attributes. Journal append records with length, checksum and sequence; durable position advances only after fsync, at most 1s between flushes under the candidate profile. The allowed received-but-not-durable tail is explicitly at risk on host power failure; the goal is zero loss of acknowledged durable records. No claim that fsync makes the entire machine infallible.
+## 3. Event streams
 
-Rotate at 60s or 64MiB uncompressed journal payload, whichever first; allow one record of bounded maximum size across the threshold. Stream compression/verification with bounded buffers. Fsync files, atomically rename within one filesystem, then fsync parent directories. Commit marker/manifest is published last and references raw SHA256, uncompressed record hash/count, time/sequence ranges, receive epochs, coverage/metadata/universe versions, config/source hashes and replay anchors. A crash between data and marker leaves an orphan to reconcile, never an apparently complete archive. No overwrite of a mismatching object. The 1-minute snapshot service uses the storage contract in COLLECTION_SCOPE.md instead: an hourly journal and a daily zstd seal with a manifest.
+`capture` records the feeds of one config. Each start makes a new folder, `runs/<id>/`. A run is never resumed.
 
-On startup scan committed objects and journals; recover valid framed prefix, preserve partial/corrupt tail as evidence, append interruption/gap controls and verify before publication. Interrupted compression/publication can be repeated idempotently. Store manifests/control log with the same durability guarantees. Keep a 256MiB emergency control reserve outside normal quota; if all writes fail, stop ingestion, signal stderr/service health and on restart record uncertainty from last durable watermark. It is impossible to promise a durable error record on a fully failed disk.
+### From message to file
 
-Queues are byte bounded, including decoded messages, bootstrap buffers, compression and in-flight REST. On overflow, stop/resync affected connection and mark loss beginning at its last proven continuous position; if streams cannot be identified, invalidate all streams on that connection. Preserve other venues. Oversized frames/responses are capture failures with known bounds and gap evidence, not silently truncated raw. No automatic depth/cadence/universe reduction to stay within budget. A new workload requires a new versioned profile and acceptance run.
+1. Each connection gets a new ID, and its records are numbered from 0.
+2. Up to 512 messages, 1 MiB or 50 ms of traffic are taken together and written to the write-ahead log with one `fsync`. A write-ahead log is a file that only grows, so a crash can damage nothing but its end.
+3. After 60 seconds or 8 MiB (`raw_segment_bytes`) the log is packed into a compressed segment. The segment's manifest is written last, so a segment without a manifest is unfinished.
 
-## 8. Independent backup and restore
+A record (`dc.raw/2`) holds the message bytes, receive time, connection, number, clock state, and checksums of the config and the collector's source code.
 
-Local checksum verification detects corruption but does not protect against machine loss. Before long-running production, configure an independently administered/off-host object-storage destination, credentials by environment/secret file, encryption/access policy, backup cadence, retention and available storage. Destination must pass an off-host identity check; a second directory on the capture disk does not qualify.
+### Gaps
 
-Upload committed immutable segments, manifests, metadata, gap/correction ledger, cutoff-close records, indexes and anchor dependencies at least every 5min; read back/verify SHA256 before marking a remote commit. Do not rely on multipart ETags as SHA256. Snapshot publication does not wait for remote upload, but backup lag over 15min makes archive protection unhealthy. Target RPO ≤15min of committed data; received volatile tail remains separately bounded by local durability. Target RTO ≤4h for a predeclared ≤10GiB restore slice and ≤1h to resume capture from a new anchor on a replacement host. Whole-archive RTO must be measured/sized separately.
+A connection starts and ends with a `gap_start` record. `gap_end` follows once the venue has confirmed the subscription, so the feed counts as live only between `gap_end` and the next `gap_start`. After a lost connection, the collector waits 1, 2, 4 and at most 60 seconds, connects again and subscribes again. Bybit connections send a ping every 20 seconds and reconnect after 30 seconds of silence. Binance connections are kept alive by WebSocket pings.
 
-No automatic deletion of raw locally or remotely. The one exception is the 1-minute service's journal and WAL, deleted only after the sealed daily file reads back and matches its manifest, with the last 2 days of journals kept until the offsite copy is confirmed. Storage pressure pauses capture and alerts. Retention cleanup requires a separately approved policy with verified independent copies and replay dependencies protected; age alone cannot delete anchors. Restore to a clean root without the capture disk, verify object hashes and canonical replay/snapshot equality. Production gate fails without an actual independent restore test. This spec does not provision storage or purchase anything.
+A quiet feed is normal: liquidations can be absent for minutes. The confirmation shows that the subscription was accepted. It does not show that data will arrive.
 
-## 9. Acceptance, delivery and readiness
+### Clock
 
-Track implementation in [GitHub issue #1](https://github.com/KengThanabadee/data-collector/issues/1) on the `minute-grid` integration branch. The minute grid runs on its own REST transport and archive. Use the WebSocket capture path for the three selected event streams. The earlier capture profile used the 120-second REST listing deadline, worker partitions and cutoff ledger.
+The collector reads chrony every 30 seconds and stores the answer. The clock is *aligned* after two good readings at least 60 seconds apart with an error of at most 100 ms. A run starts only when the clock is aligned. If alignment is lost later, for example after a clock jump, recording goes on and the records carry that clock state. Receive times are never corrected.
 
-Acceptance requires one run of at least one hour spanning 08:00 UTC, in Lima `dc-acceptance` until a VPS is chosen. It fails if a minute is neither recorded nor written as a gap, a minute index line omits an expected request, an option listed during the run is not subscribed, or an option expiring at 08:00 UTC is not retired. Record bytes per day, peak RSS and CPU, and Binance weight used. The full scope and acceptance are local in [COLLECTION_SCOPE.md](docs/COLLECTION_SCOPE.md); the 31 October expiry-window gate is historical.
+### When a run stops
 
-This goal does not certify production readiness. The VPS is decided last; independent backup/restore and a 24-hour soak on it remain later gates under [ACCEPTANCE.md](docs/ACCEPTANCE.md). Old full-product and 100 ms recipes are retained for compatibility and historical evidence, not permission to enable dropped feeds.
+A run stops by itself after 10,000 segments, which is about 7 days, or after 127 connection attempts. It also stops at a limit in its config, when the disk is nearly full, and after faults that would make the data doubtful. [Running](docs/RUNNING.md#how-a-run-ends) lists these cases and says how to read each run afterwards.
+
+If the main log cannot be written, the reason goes to a second log, `emergency.wal`. On a disk that is completely full, that can fail too.
+
+### Files
+
+```text
+<data root>/
+  dc-root.json  owner.lock
+  runs/<id>/
+    config.json  source/      the exact settings and collector code of this run
+    ready.json                written when every connection is confirmed
+    result.json               written at the end; missing after a kill
+    wal/  emergency.wal       write-ahead logs
+    archive/v2/<venue>/production/<date>/<session>/segments/   finished segments
+```
+
+`pending-universe.json` and `budget.json` hold bookkeeping that the format requires.
+
+### Verification
+
+`verify-run` reads a run again from its files. It checks every checksum, the numbering of the records, the subscriptions against the config, and the counts in `result.json`.
+
+## 4. Stable formats
+
+Old data must stay readable, so these stay as they are. `tests/test_golden.py` compares new output with archives written before the cleanup of December 2026.
+
+- The schema names inside the files, such as `dc.config/2`, `dc.raw/2` and `dc.event-streams/1`, and the folder name `archive/v2`. The number is the version of a file format, not of the product.
+- Every field of `config.json`, also the settings that only removed captures used, and the retired fields of the clock status.
+- `verify-run` reads `dc.event-streams/1` and the older `dc.binance-selected/1`. Every other kind of run needs a checkout of the tag `pre-cleanup-2026-11`.
+
+The program name is `data-collector`, the Python package is `data_collector`, and requests carry the User-Agent `data-collector/<version>`. The version comes from `data_collector.__version__`.
+
+## 5. What it does not do
+
+- It does not restart itself, send alarms or copy data to another machine.
+- It does not delete event runs.
+- The minute grid does not check the clock or the free disk space.
+- It does not rebuild order books, fill gaps or produce tables for research. Those are for the programs that read the data.
