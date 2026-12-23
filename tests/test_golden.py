@@ -235,8 +235,17 @@ class GoldenEventTests(GoldenFixtureTest):
         },
     }
 
+    # Written by the tagged code only: the capture is retired and the reader stays.
+    VERIFIED_SELECTED = {
+        "archive_verified": True, "records": 31, "ws_messages": 9, "metadata_versions_verified": 1,
+        "feed_plan_initialization_verified": True, "capture_status": "raw_capture_complete",
+        "topics_seen": ["!forceOrder@arr", "btcusdt@aggTrade", "btcusdt@bookTicker", "btcusdt@depth20@100ms",
+                        "ethusdt@aggTrade", "ethusdt@bookTicker", "ethusdt@depth20@100ms"],
+        "liquidation_pushes_observed": True,
+    }
+
     def test_verify_run_reports_the_recorded_event_runs(self):
-        for venue, expected in self.VERIFIED.items():
+        for venue, expected in (self.VERIFIED | {"binance-selected": self.VERIFIED_SELECTED}).items():
             with self.subTest(venue=venue):
                 code, result = run_cli(["verify-run", self.golden_copy(venue)])
                 self.assertEqual((code, result), (0, expected))
