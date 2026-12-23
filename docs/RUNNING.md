@@ -146,6 +146,8 @@ A run does not last forever, even without a limit in the config. Every start mak
 | What happened | What you see | Read it with |
 |---|---|---|
 | Ctrl-C, or a limit in the config | `status` is `raw_capture_complete` | `verify-run` |
+| The clock is not confirmed within 3 minutes of the start | `failed`, `clock warmup timeout` | nothing was recorded; fix chrony and start again |
+| The venue cannot be reached at the start, for 3 minutes (Bybit) or 10 (Binance) | `failed`, `initialization deadline` | nothing was recorded; start again |
 | The disk is nearly full, or the venue rejects a subscription | `failed`, and `error` says why | `verify-run` |
 | 127 connection attempts in one run | `failed`, `venue archive ingress stopped` | `verify-run` |
 | One write took over 5 seconds | `failed`, `venue archive ingress stopped` | [recovery](#recover-a-run) |
@@ -156,7 +158,7 @@ A run does not last forever, even without a limit in the config. Every start mak
 
 A *segment* is one finished piece of the archive. The run closes one every minute, or sooner when 8 MiB is full.
 
-**Stop a long run yourself before day 7**, with Ctrl-C or with `duration_seconds = 518400` (6 days). It then ends cleanly and `verify-run` can read it.
+**Stop a long run yourself before day 7**, with Ctrl-C or with `duration_seconds = 518400` (6 days). It then ends cleanly and `verify-run` can read it. We tried this with a fake connection and 8,800 segments in one minute, not with a real 6-day run.
 
 **A long network outage also ends a run.** Failed attempts count toward the 127, and the wait between attempts grows only to 60 seconds. If every attempt fails at once, a Bybit run gives up after about 50 minutes, because its two connections share the count. A Binance run gives up after about 1 hour 50 minutes. These times come from a simulation, not from a real outage.
 

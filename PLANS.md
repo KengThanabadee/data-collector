@@ -23,7 +23,7 @@ Two runs of a little over an hour across 08:00 UTC, on the Lima VM `dc-acceptanc
 | Peak memory, all programs together | 195.5 MiB | 205.4 MiB |
 | Peak CPU | 51.7% of one core | 43.6% of one core |
 | Binance budget used per minute | 300, twice 301 | 300, twice 301 |
-| Largest clock error | 72.9 ms | 56.1 ms |
+| Upper bound of the clock error | 72.9 ms | 56.1 ms |
 | Evidence on the VM | `~/dc-minute-acceptance-20261110T074026Z` | `~/dc-minute-acceptance-20261112T074810Z` |
 
 Scaled up from the second run, the disk fills by about 3.8 GB a day for the minute grid, 83 MB for the Binance events and 145 MB for the Bybit events. The minute files and the hourly journals are both counted.
@@ -33,7 +33,7 @@ Scaled up from the second run, the disk fills by about 3.8 GB a day for the minu
 - **A whole day.** The longest run of the present collector was 66 minutes. No live day has been sealed, copied away or deleted, so the size of a sealed day is unknown. Tests cover these steps with small made-up archives.
 - **A server.** Every live run was on the VM on Keng's Mac.
 - **The code after the cleanup on a live market.** The golden tests show that it writes the same files from the same replies.
-- **The end of a long event run.** The stop at 10,000 segments (about 7 days) and the stop at 127 connection attempts were tried in December with fake connections and lower limits, not on a live run.
+- **The end of a long event run.** The stop at 10,000 segments (about 7 days) and the stop at 127 connection attempts were tried in December with fake connections, not on a live run. So was a clean stop after 8,800 segments, as many as in 6 days, which `verify-run` could read.
 - **A real crash or outage.** Tests kill a program and recover its data, but no live run was killed.
 
 ## The cleanup of December 2026

@@ -11,7 +11,7 @@ These tests use recorded replies and fake connections. They show that the code d
 
 ## 2. The one-hour live run
 
-Needed after a change to what is captured or to how the collector talks to a venue. Run the minute grid and both event streams together for at least an hour across 08:00 UTC, when Deribit options expire. Use the Lima VM `dc-acceptance` until there is a server.
+Run the minute grid and both event streams together for at least an hour across 08:00 UTC, when Deribit options expire. Use the Lima VM `dc-acceptance` until there is a server.
 
 **The run fails if any of these is true:**
 
