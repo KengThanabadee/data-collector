@@ -53,7 +53,7 @@ The grid uses the computer's clock and does not check it. Keep the clock synchro
 
 ### Stop and restart
 
-Press Ctrl-C to stop. Start again with the same command and the same data root. The grid then writes every minute that passed as a gap. It never asks a venue for a minute that is over.
+Press Ctrl-C to stop. Start again with the same command and the same data root. The grid then writes every minute that passed as a gap. After the program was killed, this restart is enough too: the grid needs no recovery step. Tests cover a killed program, not a power cut. It never asks a venue for a minute that is over.
 
 ### Read a minute
 
@@ -63,7 +63,7 @@ Press Ctrl-C to stop. Start again with the same command and the same data root. 
 
 The command checks the stored checksums first and then prints the minute. A checksum is a fingerprint of a file: if one byte changes, it no longer matches. You can run this command while the grid is recording.
 
-These Python functions read the data that is stored only when it changes. `slot` is the minute as Unix seconds.
+These Python functions read the data that is stored apart from the minutes. `slot` is a minute as Unix seconds.
 
 | Data | Function |
 |---|---|
@@ -73,7 +73,10 @@ These Python functions read the data that is stored only when it changes. `slot`
 | Bybit instruments, risk limits, settlement | `read_bybit_reference(root, name, slot)` in `data_collector.minute_bybit` |
 | Binance instrument list | `read_binance_reference(root, slot)` in `data_collector.minute_binance` |
 
-A Bybit `name` is for example `options-BTC`, `risk-ETH` or `settlement-BTC-USDT`. The last two functions take `failed=True` to read a failed check instead.
+- `version` is the `metadata_version` that `minute-read` prints with the Deribit tickers.
+- `read_bybit_selection` accepts every minute of the hour, from the minute of the choice on.
+- **The last two functions need the exact minute in which the file was stored.** Any other minute raises `FileNotFoundError`; that does not mean that data was lost. The file name is that minute: `bybit/reference/options-BTC/001794182280.json.gz` is slot `1794182280`. For the list that was valid at some minute, take the latest file at or before it, in `bybit/reference/<name>/` or `binance/reference/`. Settlement files are stored once a day, at 08:02 UTC or later.
+- A Bybit `name` is for example `options-BTC`, `risk-ETH` or `settlement-BTC-USDT`. With `failed=True`, the last two functions read a failed check from `reference-failures/` instead.
 
 ### Finished days
 
@@ -91,7 +94,11 @@ Sealing keeps the original minute files, so the disk keeps filling until you del
    .venv/bin/python -m data_collector minute-seal --data-root data/minute-grid --day 2026-11-08
    ```
 
-2. Copy `daily/2026-11-08.jsonl.zst` and `daily/2026-11-08.manifest.json` to another machine. No command does this copy. Compute the SHA-256 checksum of the copied `.zst` file there, and record it here:
+2. Copy `daily/2026-11-08.jsonl.zst` and `daily/2026-11-08.manifest.json` to another machine, and with them the current folders `deribit-metadata/`, `bybit/` and `binance/`. No command does this copy.
+
+   The two daily files are enough for `minute-read`, `minute-verify-day` and `read_bybit_selection`. The functions for instrument lists, risk limits and settlement read only the three folders. The sealed file holds these lists too, but only in the day on which they changed, and no command takes them out.
+
+   Compute the SHA-256 checksum of the copied `.zst` file on the other machine, and record it here:
 
    ```sh
    .venv/bin/python -m data_collector minute-confirm-offsite --data-root data/minute-grid --day 2026-11-08 --sha256 "$OFFSITE_SHA256"
@@ -148,7 +155,7 @@ A run does not last forever, even without a limit in the config. Every start mak
 | Ctrl-C, or a limit in the config | `status` is `raw_capture_complete` | `verify-run` |
 | The clock is not confirmed within 3 minutes of the start | `failed`, `clock warmup timeout` | nothing was recorded; fix chrony and start again |
 | The venue cannot be reached at the start, for 3 minutes (Bybit) or 10 (Binance) | `failed`, `initialization deadline` | nothing was recorded; start again |
-| The disk is nearly full, or the venue rejects a subscription | `failed`, and `error` says why | `verify-run` |
+| The disk is nearly full, or the venue rejects a subscription | `failed`, and `error` says why | `verify-run`. If the disk was too full at the start, nothing was recorded; free some space and start again |
 | 127 connection attempts in one run | `failed`, `venue archive ingress stopped` | `verify-run` |
 | One write took over 5 seconds | `failed`, `venue archive ingress stopped` | [recovery](#recover-a-run) |
 | The venue sent a message of an unknown kind | `failed`, `unplanned ...` | [recovery](#recover-a-run) |
@@ -174,6 +181,8 @@ Keep the whole run folder. `verify-run` reads every stored message again, compar
 - `feed_plan_initialization_verified` is true only when the run also started and ended cleanly. A failed run can have intact data and still show false here.
 - `topics_seen` lists the feeds that sent something. A quiet feed can be missing from the list without a fault.
 
+To keep a copy on another machine, copy the whole folder of a finished run and run `verify-run` on the copy.
+
 `verify-run` also reads old runs of the Binance top-20 capture (`dc.binance-selected/1`), which is no longer recorded. It refuses every other old kind of run and names the tag `pre-cleanup-2026-11`. Check out that tag to verify those.
 
 ### Recover a run
@@ -194,6 +203,8 @@ PY
 
 It prints the segment folders. `iter_segment_records(folder)` in `data_collector.segments` reads the records of one folder. You can run the script again without harm. Keep the whole run folder afterwards, and start `capture` again for a new run.
 
+The data of a killed run ends at its last recovered record. No `gap_start` marks that end, and the time until `gap_end` of the next run is a gap that no record describes.
+
 ### Export for other repositories
 
 ```sh
@@ -206,7 +217,7 @@ This checks the run and writes its records to a new file, one JSON object per li
 
 ## The Lima test machine
 
-Live runs so far used the Lima virtual machine `dc-acceptance` (6 CPU, 6 GiB memory, 100 GiB disk) on Keng's Mac.
+The one-hour tests and all live event runs used the Lima virtual machine `dc-acceptance` (6 CPU, 6 GiB memory, 100 GiB disk) on Keng's Mac. Shorter runs of the minute grid ran directly on the Mac.
 
 - The Mac's folders are read-only inside the VM. Make the Python environment and the data root on the VM's own disk.
 - Only chrony may set the VM's clock. Lima's guest agent also tried to, so its right to do so was removed with a systemd drop-in file, `chrony-clock-owner.conf`.

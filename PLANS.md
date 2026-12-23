@@ -10,7 +10,7 @@ This document says what has been observed, what has not, and what comes next. Th
 
 ## Observed on live markets
 
-Two runs of a little over an hour across 08:00 UTC, on the Lima VM `dc-acceptance`, both passed the [one-hour test](docs/ACCEPTANCE.md#2-the-one-hour-live-run). Each run was the minute grid and both event streams together, with the code from before the cleanup.
+**The one-hour test.** Two runs of a little over an hour across 08:00 UTC, on the Lima VM `dc-acceptance`, both passed the [one-hour test](docs/ACCEPTANCE.md#2-the-one-hour-live-run). Each run was the minute grid and both event streams together, with the code from before the cleanup.
 
 | | 10 November | 12 November |
 |---|---|---|
@@ -26,13 +26,24 @@ Two runs of a little over an hour across 08:00 UTC, on the Lima VM `dc-acceptanc
 | Upper bound of the clock error | 72.9 ms | 56.1 ms |
 | Evidence on the VM | `~/dc-minute-acceptance-20261110T074026Z` | `~/dc-minute-acceptance-20261112T074810Z` |
 
-Scaled up from the second run, the disk fills by about 3.8 GB a day for the minute grid, 83 MB for the Binance events and 145 MB for the Bybit events. The minute files and the hourly journals are both counted.
+**Shorter runs on days when the market moved sharply.** The minute grid ran directly on Keng's Mac (macOS), and the event streams ran for 20 minutes each in the VM. All six event runs verified. The code was commit `1c201f3`, which already had the first three steps of the cleanup.
+
+| Day | Minute grid (UTC) | Result |
+|---|---|---|
+| 21 November | 08:59–09:04, 6 minutes | no gap, all requests `ok` |
+| 23 November | 15:14–15:19, 6 minutes | no gap, all requests `ok` |
+| 6 December | 07:15–07:20, 6 minutes | no gap, all requests `ok` |
+| 6 December | 07:23–08:10, 48 minutes | no gap; 192 expired instruments unsubscribed at 08:00; 15,119 of 15,120 requests `ok` |
+
+The one failed request was Bybit's ETH option tickers at 08:05. Bybit answered `retCode 10006` (rate limit), although the grid stays far below the documented limit. The recordings and a note on each day are in `data/snapshots/` on Keng's Mac.
+
+**Disk.** Scaled up to a day, the minute grid needs 3.8 GB (12 November), 4.3 to 4.4 GB (21 and 23 November) and 4.8 GB (6 December). It grows with the number of listed options. About half of it is the work logs in `work/`; the rest is the hourly journals and the minute files. All three stay on the disk until `minute-prune`. In the one-hour run of 12 November, the events added 83 MB a day for Binance and 145 MB for Bybit.
 
 ## Not observed yet
 
 - **A whole day.** The longest run of the present collector was 66 minutes. No live day has been sealed, copied away or deleted, so the size of a sealed day is unknown. Tests cover these steps with small made-up archives.
-- **A server.** Every live run was on the VM on Keng's Mac.
-- **The code after the cleanup on a live market.** The golden tests show that it writes the same files from the same replies.
+- **A server.** Every live run was on Keng's Mac, in the VM or directly on macOS.
+- **The finished cleanup on a live market.** The golden tests show that it writes the same files from the same replies.
 - **The end of a long event run.** The stop at 10,000 segments (about 7 days) and the stop at 127 connection attempts were tried in December with fake connections, not on a live run. So was a clean stop after 8,800 segments, as many as in 6 days, which `verify-run` could read.
 - **A real crash or outage.** Tests kill a program and recover its data, but no live run was killed.
 

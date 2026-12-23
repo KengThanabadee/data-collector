@@ -46,7 +46,7 @@ flowchart TB
 
 - **Exact bytes.** Prices are stored as the venue wrote them, so no digit is lost.
 - **Saved before counted.** Data counts as recorded only once it is on the disk. After a crash, everything counted can still be read.
-- **Gaps are data.** Each minute lists every request it should have made and how it ended: `ok`, `error`, `timeout` or `missed`. Each lost connection is recorded with its start and end. Gaps are never filled in later.
+- **Gaps are data.** Each minute lists every request it should have made and how it ended: `ok`, `error`, `timeout` or `missed`. While the program runs, each lost connection is recorded with its start and end. Gaps are never filled in later.
 - **Checksums everywhere.** A checksum is a fingerprint of a file. Reading compares it first, so damaged data is noticed.
 
 ## Quick start
@@ -59,7 +59,7 @@ python3.12 -m venv .venv
 .venv/bin/python -m unittest discover -s tests
 ```
 
-The tests take about five minutes and never contact an exchange.
+The tests take about two minutes and never contact an exchange.
 
 Record one minute and read it back. Replace the time with the minute of your run, in UTC:
 
@@ -81,7 +81,7 @@ Press Ctrl-C to stop. `RUN_ROOT` is the folder that `capture` prints at the end.
 
 - An event run stops by itself after about 7 days, after 127 connection attempts, or when the network is down for about an hour (Bybit) or two (Binance). Nothing starts it again.
 - A run that was killed, or that reached the 7 days, needs a [recovery step](docs/RUNNING.md#recover-a-run) before you can read it.
-- The disk fills by about 4 GB a day. Deleting old minutes needs the recorder stopped, and the minutes missed meanwhile become gaps.
+- The disk fills by about 4 to 5 GB a day, more when more options are listed. Deleting old minutes needs the recorder stopped, and the minutes missed meanwhile become gaps.
 
 [Running](docs/RUNNING.md) explains each of these.
 

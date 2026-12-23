@@ -15,7 +15,7 @@ Data Collector (DC) records public crypto market data that cannot be downloaded 
 
 - **Keep the venue's exact bytes.** Each reply or message is stored as it arrived, next to its receive time. Prices keep the venue's own digits.
 - **Save first, then count.** Data counts as recorded only after the operating system confirms that it is on the disk (`fsync`).
-- **Write every gap down.** A missed minute or a lost connection is recorded with its reason. It is never filled in later, not even when the venue offers the data.
+- **Write every gap down.** A missed minute or a lost connection is recorded with its reason. It is never filled in later, not even when the venue offers the data. A program that is killed cannot write its own end; [Gaps](#gaps) says how to read that.
 - **Never change a finished file.** Files are published once, with checksums. A second write with different bytes is an error.
 - **Never invent a quote.** A missing quote stays missing. A mark price or a last trade does not replace it.
 - **Keep secrets out.** Every feed is public. No key or token is needed or stored.
@@ -30,7 +30,7 @@ Data Collector (DC) records public crypto market data that cannot be downloaded 
 2. It sends about 315 requests to the three venues. Each request is tried once. The deadline is 20 seconds after :00.
 3. It writes the slot's files and then adds them to the journal of that hour. Only then does it move on to the next slot.
 
-A slot that starts 1 second or more late is a gap with reason `missed_boundary`. After a restart, every minute that passed in the meantime becomes such a gap. A slot that was cut off by a crash keeps what was saved and is marked `interrupted`.
+A slot that starts 1 second or more late is a gap with reason `missed_boundary`. After a restart, every minute that passed in the meantime becomes such a gap. A slot that was cut off by a crash keeps what was saved. Its `manifest.json` has the status `interrupted`, and its index shows the lost requests as `missed` or `error`. If nothing was saved, it is a gap with reason `interrupted`.
 
 ### The index
 
@@ -104,6 +104,8 @@ A record (`dc.raw/2`) holds the message bytes, receive time, connection, number,
 ### Gaps
 
 A connection starts and ends with a `gap_start` record. `gap_end` follows once the venue has confirmed the subscription, so the feed counts as live only between `gap_end` and the next `gap_start`. After a lost connection, the collector waits 1, 2, 4 and at most 60 seconds, connects again and subscribes again. Bybit connections send a ping every 20 seconds and reconnect after 30 seconds of silence. Binance connections are kept alive by WebSocket pings.
+
+**A run that was killed has no closing `gap_start`**, and neither has a run whose log could no longer be written. Its coverage ends at its last record. No record describes the time between two runs either: that gap lasts until `gap_end` of the next run.
 
 A quiet feed is normal: liquidations can be absent for minutes. The confirmation shows that the subscription was accepted. It does not show that data will arrive.
 

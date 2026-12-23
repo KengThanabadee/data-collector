@@ -2,7 +2,7 @@
 
 This document lists where each recorded feed comes from, what is special about it, which feeds were looked at and left out, and the limits of each venue. The [collection scope](COLLECTION_SCOPE.md) says why a feed is recorded. The [specification](../SPEC.md) says how it is stored.
 
-The venue rules below come from the official documentation as read on 23 October 2026, unless a line says that we observed it.
+The venue rules below come from the official documentation as read on 23 October and 3 November 2026, unless a line says that we observed it.
 
 ## Recorded
 
@@ -89,11 +89,11 @@ An outside library, Cryptofeed, was also looked at and not adopted; see [the ass
 |---|---|---|
 | Binance REST | 2,400 request weight per minute for each IP address, shared with every other program there | 25 requests per second; an order book costs 2 and an open interest 1, so 100 symbols cost 300; keeps 300 for the trading bot |
 | Binance WebSocket | a connection is closed after 24 hours | reconnects and records the gap; at most one connection attempt every 5 seconds |
-| Bybit REST | 600 requests in 5 seconds for each IP address | at most 10 requests per second |
+| Bybit REST | 600 requests in 5 seconds for each IP address | at most 10 requests per second. Even so, Bybit answered one request with `retCode 10006` (rate limit) on 6 December 2026 at 08:05 UTC |
 | Bybit WebSocket | closed when the client stays silent | sends a ping every 20 seconds |
 | Deribit | 32 connections for each IP address; REST costs credits that depend on the account | at most 10 requests per second and one instrument list per second; subscribes up to 500 channels per message |
 
-When a venue answers "too many requests", the grid waits as long as the venue asks, also across a restart. For Binance it sends nothing more in that minute.
+When a venue answers "too many requests", the grid waits as long as the venue asks, also across a restart, or about one second when the venue names no time. For Binance it sends nothing more in that minute.
 
 ## Sources
 
