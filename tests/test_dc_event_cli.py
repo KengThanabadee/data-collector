@@ -106,10 +106,12 @@ class EventCommandTests(AppHarness, unittest.TestCase):
         self.assertEqual(captured['status'], 'failed', captured)
         self.assertEqual(captured['rejected_subscriptions'], 1)
 
-        code, verified = self.command('verify-run', captured['root'])
+        export = self.root.parent / 'events.jsonl'
+        code, verified = self.command('verify-run', captured['root'], '--export', str(export))
         self.assertEqual(code, 0, verified)
         self.assertTrue(verified['archive_verified'])
         self.assertFalse(verified['feed_plan_initialization_verified'])
+        self.assertIn(BYBIT_OPTION_TRADE, self.exported_pushes(captured, export))
 
     def test_the_frame_and_byte_limits_end_a_complete_run(self):
         samples = BINANCE_EVENTS['samples']
@@ -147,7 +149,7 @@ class EventCommandTests(AppHarness, unittest.TestCase):
                 self.session = BinanceEventSession()
                 code, captured = self.capture(BINANCE)
                 self.assertEqual((code, captured['status'], self.session.sockets), (1, 'failed', []))
-                self.assertRegex(captured['error'], '^ValueError: disk free below .*stop threshold$')
+                self.assertEqual(captured['error'], 'ValueError: disk free below v2 stop threshold')
                 code, refused = self.command('verify-run', captured['root'])
                 self.assertEqual(code, 1)
                 self.assertRegex(refused['error'], 'nothing was recorded.*disk free below.*#how-a-run-ends')

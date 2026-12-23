@@ -324,19 +324,6 @@ class BybitEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(verified['liquidation_pushes_observed'])
         self.assertEqual(verified['topics_seen'], ['allLiquidation.ETHUSDT', 'publicTrade.BTC'])
 
-    async def test_incomplete_option_ack_fails_with_raw_prefix_verifiable(self):
-        shipped = load(CONFIG / 'bybit-events.toml')
-        self.config = replace(shipped, data_root=self.root)
-        self.session = BybitSession()
-        self.session.option_ack_topics = ['publicTrade.BTC']
-        result = await asyncio.wait_for(self.capture(), 5)
-        self.assertEqual(result['status'], 'failed', result)
-        self.assertEqual(result['rejected_subscriptions'], 1)
-        verified = verify_run(result['root'])
-        self.assertTrue(verified['archive_verified'])
-        self.assertFalse(verified['feed_plan_initialization_verified'])
-        self.assertIn(OPTION_TRADE, [record.body for record in self.records(result) if record.kind == 'ws_message'])
-
     async def test_failed_verification_leaves_no_export_and_retains_the_native_burst(self):
         shipped = load(CONFIG / 'bybit-events.toml')
         self.config = replace(shipped, data_root=self.root)

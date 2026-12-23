@@ -28,6 +28,7 @@ class RawOwner:
         _mkdir(self.root)
         disk=shutil.disk_usage(self.root)
         if disk.free<5*1024**3 or disk.free/disk.total<.10:
+            # result.json stores this text, so it stays as older runs have it.
             raise ValueError('disk free below v2 stop threshold')
         source=_freeze_source(self.root)
         _publish_bytes(self.root/'config.json',self.config.to_bytes())
