@@ -3,12 +3,14 @@
 Test modules import shared fixtures from here only, never from each other.
 """
 import asyncio
-from dataclasses import replace
+from contextlib import contextmanager
 from decimal import Decimal
 import json
 from pathlib import Path
 import tempfile
+import threading
 import time
+from unittest.mock import patch
 
 import aiohttp
 
@@ -189,7 +191,7 @@ class LaneHarness:
     def observe(self):
         return self.utc+self.mono[0]-1000,self.mono[0],'epoch'
 
-    def lane(self, *, venue='deribit', queue=None, observe=None, max_connections=4,clock_policy=None):
+    def lane(self, *, venue='deribit', queue=None, observe=None, max_connections=4):
         self.counter += 1
         root = self.root/str(self.counter)
         provenance = Provenance('a'*64,'b'*64,'c'*64)
@@ -202,7 +204,7 @@ class LaneHarness:
                             limits=JournalLimits(max_record_bytes=131072))
         q = queue or ByteQueue(QueueLimits(max_bytes=131072,max_items=8,max_item_bytes=32768),now_ns=lambda:self.mono[0])
         lane = ArchiveLane(writer,q,emergency_writer=emergency,observe=observe or self.observe,max_connections=max_connections,
-                           clock_policy=clock_policy)
+                           clock_policy=self.clock_policy(),raw_batch_size=512)
         lane.test_task = None
         self.addCleanup(writer.abort); self.addCleanup(emergency.close)
         async def cleanup():
@@ -213,11 +215,11 @@ class LaneHarness:
         self.addAsyncCleanup(cleanup)
         return lane,emergency_path
 
-    def record(self, lane, seq=0, *, connection='connection', body=None):
-        record = raw(seq, **({'body':body} if body is not None else {}))
-        stamp = self.observe()
-        return replace(record,venue=lane.identity['venue'],instrument=key(venue=lane.identity['venue']),
-            receipt=Receipt('capture','process',connection,seq,*stamp))
+    def received(self, lane, seq=0, *, connection='connection', **changes):
+        """A raw record as the event capture admits it: exact receipt clocks, epoch still pending."""
+        utc,mono,_ = self.observe()
+        return raw(seq,venue=lane.identity['venue'],instrument=key(venue=lane.identity['venue']),
+            receipt=Receipt('capture','process',connection,seq,utc,mono,PENDING_CLOCK_EPOCH),**changes)
 
     def start(self, lane):
         task = asyncio.create_task(lane.run()); lane.test_task=task
@@ -242,11 +244,21 @@ class LaneHarness:
         return replay_clock(self.records(lane),venue=lane.identity['venue'],environment='production',capture_id='capture',
             process_session_id='process',provenance=lane.provenance,policy=self.clock_policy(),expected_pin=lane._clock.pin)
 
-    def clock_check(self,lane,**kwargs):
-        utc,mono,_=self.observe()
-        return lane.submit_clock_check(utc_ns=kwargs.get('utc_ns',utc),monotonic_ns=kwargs.get('monotonic_ns',mono),
-                                       boot_id=kwargs.get('boot_id','boot'))
+    async def measured(self, lane):
+        """Start the lane and commit its first clock sample, as a run does before any capture."""
+        self.start(lane)
+        return await asyncio.wait_for(lane.submit_clock(*self.clock_request(lane)),5)
 
-    def received(self,lane,seq=0):
-        record=self.record(lane,seq)
-        return replace(record,receipt=replace(record.receipt,clock_epoch=PENDING_CLOCK_EPOCH))
+    @contextmanager
+    def held(self, lane, method='append_batch', when=lambda value:True):
+        """Hold matching disk writes; yields (entered, release) events."""
+        entered,release = threading.Event(),threading.Event()
+        self.addCleanup(release.set)
+        original = getattr(lane.writer,method)
+        def gated(value):
+            if when(value):
+                entered.set()
+                if not release.wait(3):raise OSError('test gate timeout')
+            return original(value)
+        with patch.object(lane.writer,method,side_effect=gated):
+            yield entered,release

@@ -24,7 +24,7 @@ class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
     async def wait(self,deadline):self.mono[0]=deadline
     async def read(self,*args):return 0,tracking(self.observe()[0]),b''
     async def setup_sampler(self,**kwargs):
-        lane,_=self.lane(clock_policy=self.clock_policy());self.start(lane)
+        lane,_=self.lane();self.start(lane)
         sampler=ChronyClockSampler(lane,read=kwargs.pop('read',self.read),wait_until=kwargs.pop('wait_until',self.wait),**kwargs)
         self.addCleanup(sampler.stop)
         return lane,sampler
