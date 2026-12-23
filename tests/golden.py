@@ -39,7 +39,8 @@ DERIBIT = {
 }
 BYBIT = json.loads((FIXTURES / "dc_bybit_minute_rest.json").read_bytes())
 BINANCE = json.loads((FIXTURES / "dc_binance_minute_rest.json").read_bytes())
-BINANCE_EVENTS = json.loads((FIXTURES / "dc_binance_selected.json").read_bytes())["samples"]
+BINANCE_SELECTED = json.loads((FIXTURES / "dc_binance_selected.json").read_bytes())
+BINANCE_EVENTS = BINANCE_SELECTED["samples"]
 BYBIT_EVENTS = json.loads((FIXTURES / "dc_bybit_options.json").read_bytes())["samples"]
 
 # Event configs mirror the shipped Binance and Bybit event configs, bounded to one second.
@@ -82,6 +83,8 @@ max_frames = 0
 max_bytes = 0
 """,
 }
+# The retired Binance top-20 profile. Only the tagged code captures it; verify-run still reads it.
+EVENT_CONFIGS["binance-selected"] = EVENT_CONFIGS["binance"].replace("event_streams = true\n", "")
 # Representative hedge-perp push using the documented all-liquidation schema.
 BYBIT_LIQUIDATION = (b'{"topic":"allLiquidation.ETHUSDT", "type":"snapshot", "ts":1739502303204, "data":['
                      b'{"T":1739502302929,"s":"ETHUSDT","S":"Sell","v":"0.34","p":"2258.9400"},'
@@ -294,7 +297,26 @@ class Socket:
         pass
 
 
+class ExchangeInfo:
+    """Fake HTTP reply with the recorded USD-M symbols, which the top-20 profile reads before it subscribes."""
+
+    status, raw_headers = 200, ()
+
+    def __init__(self):
+        self.content = asyncio.StreamReader()
+        self.content.feed_data(json.dumps(BINANCE_SELECTED["metadata"], separators=(",", ":")).encode())
+        self.content.feed_eof()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        pass
+
+
 class EventSession:
+    _retry_connection = False
+
     def __init__(self, venue):
         self.venue = venue
         self.sockets = []
@@ -305,8 +327,11 @@ class EventSession:
     async def __aexit__(self, *args):
         pass
 
+    def get(self, url, **kwargs):
+        return ExchangeInfo()
+
     def replies(self, url, value):
-        if self.venue == "binance":
+        if self.venue.startswith("binance"):
             return [BINANCE_EVENTS["ack"].encode(), *(BINANCE_EVENTS[topic].encode() for topic in value["params"])]
         if value.get("op") != "subscribe":
             return []
@@ -383,7 +408,7 @@ def generate(target):
         (capture, seal) = capture_minute_archive(minute)
         assert capture[0] == 0 and seal[0] == 0, (capture, seal)
         shutil.copytree(minute, target / "minute", ignore=shutil.ignore_patterns("*.lock"))
-        for venue in ("binance", "bybit"):
+        for venue in EVENT_CONFIGS:
             directory = temp / venue
             directory.mkdir()
             code, result = capture_event_run(directory, venue)

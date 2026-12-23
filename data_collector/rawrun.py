@@ -1,4 +1,4 @@
-"""Measured raw owner shared by public-feed acquisition paths."""
+"""Measured raw owner of one event-stream run."""
 import asyncio
 from dataclasses import asdict, replace
 import shutil
@@ -16,10 +16,10 @@ from .writer import SessionWriter
 
 
 class RawOwner:
-    def __init__(self, root, config, observer, *, universe=None, batch_size=1,
+    def __init__(self, root, config, observer, *, batch_size=1,
                  clock_read=None, clock_wait=None):
         self.root,self.config,self.observer=root,config,observer
-        self.universe,self.batch_size=universe,batch_size
+        self.batch_size=batch_size
         self.clock_read,self.clock_wait=clock_read,clock_wait
         self.writer=self.emergency=self.lane=self.sampler=None
         self.raw_task=self.clock_task=None
@@ -33,12 +33,9 @@ class RawOwner:
             raise ValueError('disk free below v2 stop threshold')
         source=_freeze_source(self.root)
         _publish_bytes(self.root/'config.json',self.config.to_bytes())
-        if self.universe is None:
-            pending=canonical(dict(schema='dc.pending-universe/1',scope='discovery not yet acquired'))
-            _publish_bytes(self.root/'pending-universe.json',pending)
-            universe_hash=digest(pending)
-        else:universe_hash=digest(self.universe)
-        self.provenance=Provenance(source,self.config.config_sha256,universe_hash)
+        pending=canonical(dict(schema='dc.pending-universe/1',scope='discovery not yet acquired'))
+        _publish_bytes(self.root/'pending-universe.json',pending)
+        self.provenance=Provenance(source,self.config.config_sha256,digest(pending))
         self.capture='capture-'+self.root.name
         self.process='process-'+uuid.uuid4().hex
         try:

@@ -59,10 +59,9 @@ flowchart LR
 Design decisions worth knowing:
 
 - **Exact bytes, never re-encoded.** Each record keeps the original message bytes inside a versioned envelope (`dc.raw/2`) with receive time, monotonic clock, connection ID, sequence number and config hash. Prices stay as the venue's own strings, so nothing is lost to float conversion.
-- **Durable before acknowledged.** A single writer owns a framed write-ahead log and fsyncs before a record counts as captured. After a crash, the damaged tail is kept for inspection, the good prefix is sealed, and capture resumes under a new session ID, so no gap is hidden.
-- **Gaps are data.** Disconnects, reconnects, rejected subscriptions, clock problems and writer failures become `control` records. `verify-run` will not report coverage for an instrument until it has seen the subscription ACK and the first real update after every reconnect.
+- **Durable before acknowledged.** A single writer owns a framed write-ahead log and fsyncs before a record counts as captured. A crash leaves the log on disk; [recovery](docs/v2/RUNNING.md#recover-a-killed-run) keeps the damaged tail for inspection and seals the good prefix. The next capture is a new run with its own ID, so no gap is hidden.
+- **Gaps are data.** Disconnects, reconnects, rejected subscriptions, clock problems and writer failures become `control` records. `verify-run` accepts a gap as closed only after the subscription ACK of the new connection.
 - **The universe follows listings.** Deribit lists new expiries at 08:00 UTC and adds strikes during the day. Each universe change is stored as a new version; under the 1-minute scope the Deribit sampler subscribes new listings from stored metadata and retires expired options at 08:00 UTC.
-- **Scaled by partition.** Options are split across worker processes by stable symbol hash. Each worker owns its archive; a supervisor starts and stops them together and checks coverage across all partitions. Bybit subscriptions are spread over connections to stay under its per-connection argument limits.
 - **Clock honesty.** Receive timestamps are never adjusted. Clock offset and uncertainty are sampled from chrony and recorded beside the data, so later analysis can judge time quality.
 
 ## Quick start
@@ -78,7 +77,7 @@ python3.12 -m venv .venv
 Check a configuration (this works on macOS):
 
 ```sh
-.venv/bin/python -m data_collector config-check --config config/v2-bybit-options.toml
+.venv/bin/python -m data_collector config-check --config config/bybit-events.toml
 ```
 
 Live capture runs on Linux with chrony. Start the minute collector with its own fresh data root.
@@ -88,7 +87,7 @@ Live capture runs on Linux with chrony. Start the minute collector with its own 
 ```
 
 For the continuous event streams, copy
-`config/v2-binance.toml` or `config/v2-bybit-options.toml` to `my-events.toml`
+`config/binance-events.toml` or `config/bybit-events.toml` to `my-events.toml`
 and set a fresh `data_root`. Start `capture` directly with the copied config
 and use the printed run directory as `RUN_ROOT`.
 
@@ -97,15 +96,15 @@ and use the printed run directory as `RUN_ROOT`.
 .venv/bin/python -m data_collector verify-run RUN_ROOT --export out.jsonl
 ```
 
-[docs/v2/RUNNING.md](docs/v2/RUNNING.md) covers configs for each venue, disk requirements and running in a Lima VM.
+[docs/v2/RUNNING.md](docs/v2/RUNNING.md) covers the minute grid, the event configs, disk requirements and running in a Lima VM.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `data_collector/` | the minute grid, venue adapters, write-ahead log, segment publisher, discovery, supervision, verification and replay (about 14,000 lines) |
-| `tests/` | `unittest` suites using synthetic fixtures and recorded venue replies (about 13,000 lines) |
-| `config/` | example configs for each venue profile |
+| `data_collector/` | the minute grid, event-stream capture, write-ahead log, segment publisher and verification (about 12,000 lines) |
+| `tests/` | `unittest` suites using synthetic fixtures and recorded venue replies (about 8,000 lines) |
+| `config/` | the Binance and Bybit event-stream configs |
 | `experiments/` | bounded live probes and research notebooks |
 
 ## Documentation

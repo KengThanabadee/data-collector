@@ -1,23 +1,21 @@
 """Operators run the Binance and Bybit event streams through the command line."""
-import asyncio
 from contextlib import redirect_stdout
 import io
 from pathlib import Path
 import re
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from data_collector.app import run
 from data_collector.cli import main
-from data_collector.contracts import RawRecord, strict_json
-from data_collector.rawrun import RawOwner
+from data_collector.contracts import RawRecord, canonical, strict_json
 from data_collector.segments import iter_segment_records
 from tests.helpers import (CONFIG, BINANCE_EVENTS, BYBIT_LIQUIDATION, BYBIT_OPTION_TRADE, AppHarness,
     BinanceEventSession, BybitEventSession)
 
 
-BINANCE = CONFIG / 'v2-binance.toml'
-BYBIT = CONFIG / 'v2-bybit-options.toml'
+BINANCE = CONFIG / 'binance-events.toml'
+BYBIT = CONFIG / 'bybit-events.toml'
 
 
 class EventCommandTests(AppHarness, unittest.TestCase):
@@ -35,11 +33,10 @@ class EventCommandTests(AppHarness, unittest.TestCase):
         self.assertEqual(report['config']['environment'], 'production')
         self.assertTrue(report['config']['event_streams'])
         self.assertEqual(report['config']['capture_mode'], 'raw')
-        self.assertEqual(report['config']['data_root'], str((CONFIG.parent / 'data/v2/binance-events').resolve()))
+        self.assertEqual(report['config']['data_root'], str((CONFIG.parent / 'data/events/binance').resolve()))
 
     def test_capture_and_verify_run_archive_the_recorded_binance_liquidations(self):
         self.session = BinanceEventSession()
-        self.hold_binance_clock_and_budget()
         code, captured = self.capture(BINANCE)
         self.assertEqual(code, 0, captured)
         self.assertEqual(captured['status'], 'raw_capture_complete', captured)
@@ -62,7 +59,7 @@ class EventCommandTests(AppHarness, unittest.TestCase):
         self.assertEqual(report['config']['environment'], 'production')
         self.assertTrue(report['config']['event_streams'])
         self.assertEqual(report['config']['bybit_liquidation_symbols'], ['BTCUSDT', 'ETHUSDT'])
-        self.assertEqual(report['config']['data_root'], str((CONFIG.parent / 'data/v2/bybit-events').resolve()))
+        self.assertEqual(report['config']['data_root'], str((CONFIG.parent / 'data/events/bybit').resolve()))
 
     def test_capture_and_verify_run_archive_the_recorded_bybit_liquidations_and_option_trades(self):
         self.session = BybitEventSession()
@@ -94,6 +91,25 @@ class EventCommandTests(AppHarness, unittest.TestCase):
         self.assertTrue(verified['archive_verified'])
         self.assertFalse(verified['feed_plan_initialization_verified'])
 
+    def test_verify_run_names_the_tag_that_still_reads_a_retired_run(self):
+        run_root = self.root.parent / 'retired'
+        run_root.mkdir()
+        (run_root / 'result.json').write_bytes(canonical(dict(schema='dc.dynamic-options/1', status='raw_capture_complete')))
+        code, report = self.command('verify-run', str(run_root))
+        self.assertEqual(code, 1)
+        self.assertIn('dc.dynamic-options/1', report['error'])
+        self.assertIn('pre-cleanup-2026-11', report['error'])
+
+    def test_config_check_and_capture_refuse_a_retired_config_before_touching_its_data_root(self):
+        config = self.root.parent / 'deribit.toml'
+        config.write_text('[data_collector]\nschema = "dc.config/2"\nenvironment = "testnet"\ndata_root = "data"\n'
+            'all_options = true\nrediscover_options = true\nraw_processes = 2\n')
+        for command in ('config-check', 'capture'):
+            code, report = self.command(command, '--config', str(config))
+            self.assertEqual(code, 1)
+            self.assertIn('pre-cleanup-2026-11', report['error'])
+        self.assertFalse(self.root.exists())
+
     def capture(self, shipped, **overrides):
         """Run `capture` on a copy of a shipped config whose data root is this test's root."""
         values = dict(data_root='"data"', duration_seconds='1') | overrides
@@ -111,17 +127,6 @@ class EventCommandTests(AppHarness, unittest.TestCase):
             code, report = self.command('capture', '--config', str(config))
         self.assertEqual(Path(report['root']).parent.parent, self.root)
         return code, report
-
-    def hold_binance_clock_and_budget(self):
-        """Binance capture starts without waiting for clock alignment or the shared request budget."""
-        async def clock_wait(deadline):
-            await asyncio.Event().wait()
-        self.clock_wait = clock_wait
-        patcher = patch.object(RawOwner, 'aligned', new=AsyncMock())
-        patcher.start(); self.addCleanup(patcher.stop)
-        for name in ('acquire', 'connection', 'observe'):
-            patcher = patch('data_collector.binance_budget.Budget.' + name, new=AsyncMock(return_value=True))
-            patcher.start(); self.addCleanup(patcher.stop)
 
     def exported_pushes(self, captured, export):
         """Check the export holds every committed record, and return the pushed venue frames."""

@@ -4,6 +4,7 @@ These archives were written by the code at tag `pre-cleanup-2026-11` (commit `77
 
 - `minute/`: a minute-grid data root with the slots 2026-11-08 23:58 and 23:59 UTC and the sealed day 2026-11-08. The command was `minute-capture --rest-only --minutes 2 --binance-symbols BTCUSDT,ETHUSDT --bybit-depth-btc 2 --bybit-depth-eth 2 --bybit-expiries 1`, followed by `minute-seal --day 2026-11-08`. It holds the minute indexes, response archives and manifests, the Bybit selections and references, the Binance reference, the hourly journal, the work journals, and the sealed day with its manifest. The Deribit ticker sampler is off.
 - `binance/` and `bybit/`: one-second `capture` runs with the Binance and Bybit event configs. Each run holds its config, result, ready marker, write-ahead journal, one committed segment and the frozen collector source that `verify-run` checks.
+- `binance-selected/`: a one-second run of the retired Binance top-20 profile (`dc.binance-selected/1`). Current code no longer captures it, so this run only proves that `verify-run` still reads it.
 
 ## How they were generated
 
@@ -21,7 +22,7 @@ cp tests/golden.py /tmp/pre-cleanup/tests/golden.py
 (cd /tmp/pre-cleanup && "$OLDPWD/.venv/bin/python" -m tests.golden /tmp/golden-out)
 ```
 
-Then replace `minute/`, `binance/` and `bybit/` here with the directories in `/tmp/golden-out`.
+Then replace `minute/`, `binance/`, `bybit/` and `binance-selected/` here with the directories in `/tmp/golden-out`.
 
 ## Fields the comparison excludes
 
