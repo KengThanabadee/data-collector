@@ -472,6 +472,16 @@ class DamagedRunTests(RunReading, unittest.TestCase):
                 path, = root.glob(f'wal/*/{name}')
                 path.unlink()
                 self.assert_refused(root, f'missing on the disk: {path}', unchanged=True)
+        # The log of this run was closed, so its closing list tells what is missing as well.
+        root, _ = self.failed_run()
+        committed, = root.glob('wal/*/committed')
+        for name, message in (('00000001.json', f"missing on the disk: {committed / '00000001.json'}"),
+                ('00000002.json', 'complete.json: lists 3 segments that differ from the 2 in')):
+            with self.subTest(closed=name):
+                content = (committed / name).read_bytes()
+                (committed / name).unlink()
+                self.assert_refused(root, message, unchanged=True)
+                (committed / name).write_bytes(content)
         root = killed_run(self.root.parent / 'segment')
         segment = sorted(root.glob('archive/**/segments/*'))[0]
         shutil.rmtree(segment)

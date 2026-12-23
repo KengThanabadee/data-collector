@@ -29,7 +29,7 @@ class Interval:
     recorded: bool
     start_utc_ns: int
     end_utc_ns: int | None  # None: no record of this run marks the end.
-    reason: str | None  # Why the gap began.
+    reason: str | None  # What the recorder noted when the gap began.
     connection_id: str | None  # The connection that was recorded.
 
 
