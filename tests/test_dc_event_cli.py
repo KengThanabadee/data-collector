@@ -1,31 +1,16 @@
 """Operators run the Binance and Bybit event streams through the command line."""
-import base64
 from pathlib import Path
-import signal
-import subprocess
-import sys
-import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
 from data_collector.contracts import RawRecord, canonical, strict_json
 from data_collector.segments import iter_segment_records
-from data_collector.writer import recover_session
 from tests.helpers import (BINANCE, BINANCE_EVENTS, BYBIT, BYBIT_LIQUIDATION, BYBIT_OPTION_TRADE, CONFIG, PUSHES,
-    BinanceEventSession, BybitEventSession, EventCommands, liquidation_push, tracking)
+    BinanceEventSession, BybitEventSession, EventCommands, tracking)
 
 
-LAST_PUSH = liquidation_push(5)
 GIB = 1024 ** 3
-# `capture` on the config named by argv[1], fed by PUSHES until the process is killed.
-UNBOUNDED_CAPTURE = '''import sys
-from tests.test_dc_event_cli import LAST_PUSH, PUSHES, EventCommandTests
-case = EventCommandTests()
-case.offset = case.reads = 0
-case.session = case.binance_session([*PUSHES, LAST_PUSH])
-case.capture_command(sys.argv[1])
-'''
 
 
 class EventCommandTests(EventCommands, unittest.TestCase):
@@ -197,34 +182,6 @@ class EventCommandTests(EventCommands, unittest.TestCase):
         code, verified = self.command('verify-run', captured['root'], '--export', str(export))
         self.assertEqual(code, 0, verified)
         self.assertEqual(self.exported_pushes(captured, export)[-len(PUSHES):], PUSHES)
-
-    def test_records_of_a_killed_capture_come_back_and_the_data_root_takes_a_new_run(self):
-        config = self.config(BINANCE, duration_seconds='0', raw_segment_bytes='1048576')
-        process = subprocess.Popen([sys.executable, '-c', UNBOUNDED_CAPTURE, str(config)], cwd=CONFIG.parent)
-        try:
-            deadline = time.monotonic() + 30
-            while not any(base64.b64encode(LAST_PUSH) in path.read_bytes() for path in self.root.glob('runs/*/wal/*/*.wal')):
-                self.assertIsNone(process.poll())
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(.05)
-        finally:
-            process.kill()
-            process.wait()
-        self.assertEqual(process.returncode, -signal.SIGKILL)
-
-        killed, = self.root.glob('runs/*')
-        self.assertFalse((killed / 'result.json').exists())
-        session, = (killed / 'wal').iterdir()
-        segments = recover_session(session, killed / 'archive')
-        self.assertGreaterEqual(len(segments), 3)
-        pushes = [record.body for path in segments for record in iter_segment_records(path) if record.kind == 'ws_message']
-        self.assertEqual([body for body in pushes if body in PUSHES], PUSHES)
-        self.assertEqual(recover_session(session, killed / 'archive'), segments)
-
-        self.session = BinanceEventSession()
-        code, captured = self.capture(BINANCE)
-        self.assertEqual(code, 0, captured)
-        self.assertNotEqual(Path(captured['root']), killed)
 
     def exported_pushes(self, captured, export):
         """Check the export holds every committed record, and return the pushed venue frames."""

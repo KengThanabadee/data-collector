@@ -104,6 +104,9 @@ def read_run(root):
         ended, error = 'clean' if result['status'] == 'raw_capture_complete' else 'failed', result.get('error')
     else:
         ended, error = ('killed', None) if failure is None else ('failed', 'archive writer failed')
+        if (session / 'complete.json').exists():
+            notes.append('the recorder closed its log, but result.json is missing: '
+                'it was killed at its very end, or it is ending right now')
 
     provenance = Provenance(**descriptor['provenance'])
     _check_origin(root, provenance)
@@ -235,9 +238,24 @@ def _seal_log(root, session, descriptor):
             _seal(root, session, descriptor, ordinal)
         return True
     except BlockingIOError:
-        return False
+        if _recorder_lives(root):
+            return False
+        raise ValueError(f'another program is reading {root} right now; try again when it is done') from None
     finally:
         os.close(owner)
+
+
+def _recorder_lives(root):
+    """Tell a recorder from another reader: only a recorder holds emergency.wal, from its start to its end."""
+    path = root / 'emergency.wal'
+    if not path.exists() or path.stat().st_size < len(MAGIC):
+        return True  # It is just starting. The header is written under the lock, so leave the file alone before that.
+    with path.open('rb') as log:
+        try:
+            fcntl.flock(log, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
 
 
 def _seal(root, session, descriptor, ordinal):

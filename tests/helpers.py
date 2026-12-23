@@ -197,6 +197,12 @@ class AppHarness:
         self.offset = 0
         self.reads = 0
 
+    def command(self, *argv):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = main(list(argv))
+        return code, strict_json(output.getvalue().encode())
+
     def observe(self):
         return time.time_ns()+self.offset,time.monotonic_ns()+self.offset,'test-boot'
 
@@ -213,12 +219,6 @@ class AppHarness:
 
 class EventCommands(AppHarness):
     """Mixin for tests through the command line; `capture` meets the fake venue in self.session."""
-    def command(self, *argv):
-        output = io.StringIO()
-        with redirect_stdout(output):
-            code = main(list(argv))
-        return code, strict_json(output.getvalue().encode())
-
     @staticmethod
     def binance_session(pushes):
         session = BinanceEventSession()

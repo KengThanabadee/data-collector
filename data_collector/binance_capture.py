@@ -19,6 +19,7 @@ from . import USER_AGENT
 from .binance_budget import Budget
 from .contracts import canonical,digest,strict_json,integer,_pairs
 from .journal import _publish_bytes, sync_directory
+from .minute_files import utc
 from .rawrun import RawOwner
 
 EVENT_SCHEMA='dc.event-streams/1'
@@ -364,6 +365,7 @@ def verify(run,*,export=None):
     """Check the records of a run against its config and its own counts, and optionally export them."""
     root,report,config=run.root,run.result,run.config;routes=capture_plans(config)
     event_streams=config.get('event_streams', False);complete=run.ended=='clean'
+    if export is not None and run.ended=='recording':raise ValueError(f'{root} is still recording; export it after it has ended')
     if report is not None and (report['schema']!=(EVENT_SCHEMA if event_streams else SELECTED_SCHEMA)
             or report['profile']!=(EVENT_PROFILE if event_streams else SELECTED_PROFILE) or report['plans']!=routes
             or (report['venue'],report['environment'])!=(config['venue'],config['environment'])):
@@ -462,7 +464,10 @@ def verify(run,*,export=None):
             topics_seen=sorted(topics_seen),
             liquidation_pushes_observed=any(t==LIQUIDATIONS or t.startswith('allLiquidation.') for t in topics_seen))
         if not complete:
-            result.update(capture_error=run.error,notes=notes)
+            def time_of(ns):return None if ns is None else utc(ns/1e9)
+            result.update(capture_error=run.error,last_record_utc=None if last is None else time_of(last.receipt.receive_utc_ns),
+                intervals=[dict(route=row.route,recorded=row.recorded,start_utc=time_of(row.start_utc_ns),
+                    end_utc=time_of(row.end_utc_ns),reason=row.reason) for row in run.intervals(controls)],notes=notes)
         return result
     finally:
         if output is not None:
