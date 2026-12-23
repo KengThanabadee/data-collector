@@ -445,7 +445,7 @@ def verify(run,*,export=None):
             raise ValueError(f'nothing was recorded in {root}: the run {how} before its first record was saved')
         actual=dict(frames=frames,bytes=byte_count,metadata_versions=versions,rejected_subscriptions=rejected,
             throttled_subscriptions=throttled,connections=connections,initialized_connections=initialized,socket_events=socket_events)
-        if unknown:notes.append(f'{len(unknown)} messages of an unknown kind are kept as they are; the first: {unknown[0]}')
+        if unknown:notes.append(f'messages of an unknown kind, kept as they are: {len(unknown)}; the first: {unknown[0]}')
         if report is not None and not complete:
             notes+=_count_differences(root,report,actual,topics_seen,sum(not state['requested'] for state in states.values()))
         if complete:

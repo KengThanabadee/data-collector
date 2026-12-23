@@ -307,14 +307,18 @@ class UnfinishedRunTests(RunReading, unittest.TestCase):
 
     def test_a_reader_that_is_interrupted_leaves_a_run_that_reads_the_same(self):
         expected = self.export(killed_run(self.root), 'expected.jsonl')
-        for stage in ('after_seal', 'after_compression', 'after_archive', 'after_manifest'):
+        recover_tail = Journal.recover_tail
+        for stage in ('after_tail', 'after_marker', 'after_truncate',  # Of the cut-off write, then of the segment.
+                'after_seal', 'after_compression', 'after_archive', 'after_manifest'):
             with self.subTest(stage=stage):
                 root = killed_run(self.root.parent / stage)
                 def interrupt(reached):
                     if reached == stage:
                         raise OSError('the reader stops here')
-                with patch('data_collector.runreader.seal_segment', partial(seal_segment, checkpoint=interrupt)):
-                    self.assertEqual(self.export(root)[0], 1)
+                with (patch.object(Journal, 'recover_tail', lambda journal: recover_tail(journal, checkpoint=interrupt)),
+                        patch('data_collector.runreader.seal_segment', partial(seal_segment, checkpoint=interrupt))):
+                    code, report, _ = self.export(root)
+                self.assertEqual((code, report['error']), (1, 'the reader stops here'))
                 code, report, records = self.export(root, f'{stage}.jsonl')
                 self.assertEqual((code, records), (0, expected[2]), report)
                 self.assertEqual(report['notes'][0].split(' are kept in ')[0], expected[1]['notes'][0].split(' are kept in ')[0])
