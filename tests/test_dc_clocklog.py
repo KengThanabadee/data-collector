@@ -6,11 +6,12 @@ import unittest
 from unittest.mock import patch
 
 from data_collector.clock import ClockRestartRequired, ClockSample
-from data_collector.clocklog import ClockPin, DurableClock, replay_clock, SOURCE
-from data_collector.contracts import Provenance, RawRecord, Receipt, canonical, digest, strict_json
+from data_collector.clocklog import ClockPin, DurableClock, SOURCE
+from data_collector.contracts import Provenance, RawRecord, Receipt, canonical, digest
 from data_collector.journal import Journal, JournalLimits
 from data_collector.writer import SessionWriter
 from data_collector.segments import iter_segment_records
+from tests.helpers import replay_clock
 
 
 class ClockLogTests(unittest.TestCase):
@@ -38,20 +39,15 @@ class ClockLogTests(unittest.TestCase):
     def records(self):
         return [RawRecord.from_bytes(data) for data in self.journal.encoded_records(allow_unsealed=True)]
 
-    def replay(self,records=None,**kwargs):
-        args=dict(venue='deribit',environment='production',capture_id='capture',process_session_id='process',
-                  provenance=self.provenance,policy=self.policy,expected_pin=self.owner.pin)
-        args.update(kwargs)
-        return replay_clock(self.records() if records is None else records,**args)
+    def replay(self,pin=None):
+        return replay_clock(self.records(),policy=self.policy,pin=pin or self.owner.pin)
 
     def test_fsynced_sources_and_controls_replay_to_same_alignment_and_pin(self):
         first=self.owner.sample(*self.measurement(0,10),ingress_ordinal=0)
         self.assertFalse(first.aligned)
         result=self.owner.sample(*self.measurement(1,70),ingress_ordinal=3)
         self.assertTrue(result.aligned)
-        replay=self.replay()
-        self.assertEqual(replay.assessment,result)
-        self.assertEqual(replay.pin,self.owner.pin)
+        self.assertEqual(self.replay(),result)
         self.assertEqual(self.records()[0].body,b'original reference-provider bytes 0')
         self.assertEqual(self.records()[2].receipt.receive_utc_ns,1070)
 
@@ -59,11 +55,8 @@ class ClockLogTests(unittest.TestCase):
         for seq,mono in enumerate((10,70)):
             self.owner.sample(*self.measurement(seq,mono),ingress_ordinal=seq)
         result=self.owner.sample(*self.measurement(2,80,utc=500),ingress_ordinal=2)
-        replay=self.replay()
-        self.assertEqual(replay.assessment,result)
-        self.assertEqual(replay.assessment.reason,'wall_step')
-        self.assertEqual(len(replay.prior_anchors),1)
-        self.assertEqual(replay.prior_anchors[0].healthy_samples,0)
+        self.assertEqual(self.replay(),result)
+        self.assertEqual((result.reason,result.anchor.clock_epoch),('wall_step','process:clock:1'))
         self.assertEqual(self.records()[-2].receipt.receive_utc_ns,500)
 
     def test_write_failure_never_advances_pin_or_allows_further_assessment(self):
@@ -91,19 +84,7 @@ class ClockLogTests(unittest.TestCase):
         self.assertEqual(self.owner.pin.count,0)
         records=self.records()
         recovered_pin=ClockPin(1,digest(records[-1].to_bytes()),records[-1].record_id)
-        self.assertEqual(self.replay(expected_pin=recovered_pin).pin,recovered_pin)
-
-    def test_tampered_control_missing_source_or_changed_policy_fails_replay(self):
-        self.owner.sample(*self.measurement(0,10),ingress_ordinal=0)
-        records=self.records();body=strict_json(records[-1].body)
-        body['assessment']['aligned']=True
-        corrupted=replace(records[-1],body=canonical(body))
-        for candidate in ([records[0],corrupted],[records[-1]],[records[0]],[records[-1],records[0]]):
-            with self.subTest(candidate=len(candidate)):
-                with self.assertRaises((ValueError,KeyError)):self.replay(candidate)
-        policy=dict(self.policy,step_tolerance_ns=3)
-        with self.assertRaises(ValueError):self.replay(policy=policy)
-        with self.assertRaises(ValueError):self.replay(expected_pin=ClockPin(0,None,None))
+        self.assertFalse(self.replay(recovered_pin).aligned)
 
     def test_source_hash_identity_and_control_size_are_checked_before_writes(self):
         sample,source=self.measurement(0,10)
@@ -116,13 +97,11 @@ class ClockLogTests(unittest.TestCase):
         self.assertFalse(self.owner.poisoned)
         self.owner.sample(sample,source,ingress_ordinal=0)
 
-    def test_log_bounds_reuse_and_scan_budgets_fail_closed(self):
+    def test_log_bound_and_reuse_fail_closed(self):
         owner=self.owner_for(self.journal,max_assessments=1)
         owner.sample(*self.measurement(0,10),ingress_ordinal=0)
         with self.assertRaises(ValueError):owner.sample(*self.measurement(1,70),ingress_ordinal=0)
         with self.assertRaises(ValueError):self.owner_for(self.journal)
-        with self.assertRaises(ValueError):self.replay(expected_pin=owner.pin,max_scan_records=1)
-        with self.assertRaises(ValueError):self.replay(expected_pin=owner.pin,max_scan_bytes=1)
         with self.assertRaises(ValueError):ClockPin(True,None,None)
 
     def test_rejected_monotonic_sample_poison_is_not_false_recovery(self):
@@ -142,17 +121,16 @@ class ClockLogTests(unittest.TestCase):
         paths=writer.finish()
         records=[record for path in paths for record in iter_segment_records(path)]
         self.assertGreater(len(paths),1)
-        self.assertTrue(self.replay(records,expected_pin=owner.pin).assessment.aligned)
+        self.assertTrue(replay_clock(records,policy=self.policy,pin=owner.pin).aligned)
 
     def test_original_serialized_log_still_replays(self):
         fixture=json.loads((Path(__file__).parent/'fixtures'/'clock_sample_only_v2.json').read_text())
         self.assertEqual(fixture['generator_clock_sha256'],
                          '7485abec4a9519a508a31fab92ce749c80154039ad415d0fe814f1c6163211f7')
         records=[RawRecord.from_bytes(canonical(value)) for value in fixture['records']]
-        result=self.replay(records,policy=fixture['policy'],expected_pin=ClockPin(**fixture['pin']))
-        self.assertEqual(result.assessment.anchor.clock_epoch,'process:clock:2')
-        self.assertEqual(len(result.prior_anchors),2)
-        self.assertFalse(result.assessment.aligned)
+        result=replay_clock(records,policy=fixture['policy'],pin=ClockPin(**fixture['pin']))
+        self.assertEqual(result.anchor.clock_epoch,'process:clock:2')
+        self.assertFalse(result.aligned)
 
 
 if __name__=='__main__':unittest.main()

@@ -11,7 +11,7 @@ from aiohttp import web
 
 from data_collector.minute import capture_minutes, read_minute
 from data_collector.minute_storage import (
-    HourlyJournal, _compress, confirm_offsite_copy, prune_minute_day, seal_minute_day, verify_minute_day,
+    HourlyJournal, _compress, prune_minute_day, seal_minute_day, verify_minute_day,
 )
 from data_collector.minute_reference import ReferenceAttempts
 from data_collector.minute_tickers import (
@@ -64,35 +64,6 @@ class MinuteStorageTests(unittest.IsolatedAsyncioTestCase):
     async def capture(self, minutes):
         await capture_minutes(self.config, minutes=minutes, wall=lambda: self.wall,
                               clock=lambda: self.clock, sleep=self.sleep)
-
-    async def test_seals_verified_day_and_keeps_recent_journals_until_confirmation(self):
-        await self.capture(2)
-        before = read_minute(self.root, FIRST)
-        self.assertEqual(len(self.hourly.read_bytes().splitlines()), 2)
-        self.assertTrue(self.wal.is_file())
-
-        manifest = seal_minute_day(self.root, DAY)
-        self.assertEqual(manifest["minutes"], 2)
-        self.assertEqual(manifest["first_slot"], FIRST)
-        self.assertEqual(manifest["last_slot"], FIRST + 60)
-        self.assertEqual(verify_minute_day(self.root, DAY), manifest)
-        self.assertTrue(self.sealed.is_file())
-        self.assertTrue(self.hourly.is_file())
-        self.assertTrue(self.wal.is_file())
-
-        with self.assertRaisesRegex(ValueError, "offsite"):
-            prune_minute_day(self.root, DAY, now=TODAY)
-        with self.assertRaises(ValueError):
-            confirm_offsite_copy(self.root, DAY, "0" * 64)
-        self.assertTrue(self.hourly.is_file())
-        self.assertTrue(self.wal.is_file())
-
-        confirm_offsite_copy(self.root, DAY, manifest["archive_sha256"])
-        self.assertGreater(prune_minute_day(self.root, DAY, now=TODAY), 0)
-        self.assertFalse(self.hourly.exists())
-        self.assertFalse(self.wal.exists())
-        self.assertEqual(read_minute(self.root, FIRST), before)
-        self.assertEqual(prune_minute_day(self.root, DAY, now=TODAY), 0)
 
     async def test_minute_read_uses_verified_seal_when_prune_removes_staged_files(self):
         await self.capture(2)

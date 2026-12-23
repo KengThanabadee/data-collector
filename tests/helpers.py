@@ -14,8 +14,8 @@ from unittest.mock import patch
 
 import aiohttp
 
-from data_collector.clock import ClockSample
-from data_collector.clocklog import SOURCE, replay_clock
+from data_collector.clock import ClockMonitor, ClockSample
+from data_collector.clocklog import CONTROL, SOURCE, ClockPin, _record, validate_clock_source
 from data_collector.contracts import InstrumentKey, Provenance, RawRecord, Receipt, canonical, digest, strict_json
 from data_collector.journal import Journal, JournalLimits
 from data_collector.lane import ArchiveLane, PENDING_CLOCK_EPOCH
@@ -75,6 +75,27 @@ def tracking(utc,**changes):
     fields=['CB00710F','192.0.2.1','3',str(Decimal(utc)/1_000_000_000),'0','0','0','0','0','0','0','0','64.2','Normal']
     for key,value in changes.items():fields[int(key[1:])]=value
     return (','.join(fields)+'\n').encode()
+
+
+def replay_clock(records, *, venue='deribit', provenance=Provenance('a'*64, 'b'*64, 'c'*64), policy, pin):
+    """Recompute every stored clock assessment from its measurement; return the last one.
+
+    A measurement must stand directly before its assessment, and the log must end at `pin`.
+    """
+    monitor=ClockMonitor('process',**policy);actual=ClockPin(0,None,None);source=assessment=None
+    for record in records:
+        connection=record.receipt.connection_id
+        if source is not None and connection!=CONTROL:raise ValueError('clock measurement without its assessment')
+        if connection==SOURCE:source=record
+        elif connection==CONTROL:
+            body=strict_json(record.body);sample=ClockSample(**body['sample']);ordinal=body['ingress_ordinal']
+            validate_clock_source(source,sample,(venue,'production'),'capture','process',provenance,actual.count)
+            assessment=monitor.sample(sample,ingress_ordinal=ordinal)
+            expected=_record(sample,assessment,source,ordinal,policy,actual.count,actual.head_sha256)
+            if record.to_bytes()!=expected.to_bytes():raise ValueError('stored clock assessment differs')
+            actual=ClockPin(actual.count+1,digest(record.to_bytes()),record.record_id);source=None
+    if source is not None or actual!=pin:raise ValueError('incomplete clock log')
+    return assessment
 
 
 def liquidation_push(number, size=0):
@@ -241,8 +262,9 @@ class LaneHarness:
         return ClockSample(utc,mono,0,0,'boot',digest(source.to_bytes())),source
 
     def clock_replay(self,lane):
-        return replay_clock(self.records(lane),venue=lane.identity['venue'],environment='production',capture_id='capture',
-            process_session_id='process',provenance=lane.provenance,policy=self.clock_policy(),expected_pin=lane._clock.pin)
+        """Check the lane's stored clock log and return its last assessment."""
+        return replay_clock(self.records(lane),venue=lane.identity['venue'],provenance=lane.provenance,
+            policy=self.clock_policy(),pin=lane._clock.pin)
 
     async def measured(self, lane):
         """Start the lane and commit its first clock sample, as a run does before any capture."""

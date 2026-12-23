@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from data_collector.clocksource import ChronyClockSampler, read_tracking, tracking_error_ns
-from data_collector.clocklog import DEFAULT_POLICY, SOURCE, replay_clock
+from data_collector.clocklog import DEFAULT_POLICY, SOURCE
 from data_collector.contracts import Provenance
 from data_collector.journal import Journal, JournalLimits
 from data_collector.lane import ArchiveLane
@@ -17,7 +17,7 @@ from data_collector.queues import ByteQueue
 from data_collector.segments import SegmentLimits, iter_segment_records
 from data_collector.writer import SessionWriter
 from data_collector.contracts import strict_json
-from tests.helpers import LaneHarness, tracking
+from tests.helpers import LaneHarness, replay_clock, tracking
 
 
 class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
@@ -30,22 +30,19 @@ class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
         return lane,sampler
     async def finish(self,lane):
         lane.stop();await asyncio.wait_for(lane.test_task,5)
-    def replay(self,lane):
-        return replay_clock(self.records(lane),venue='deribit',environment='production',capture_id='capture',
-            process_session_id='process',provenance=lane.provenance,policy=self.clock_policy(),expected_pin=lane._clock.pin)
 
     async def test_recurring_sources_replay_two_spaced_healthy_observations(self):
         lane,sampler=await self.setup_sampler(max_samples=3)
         result=await sampler.run();self.assertEqual(result['samples'],3)
         self.assertTrue(sampler.last_ack.assessment.aligned)
-        await self.finish(lane);replay=self.replay(lane)
-        self.assertEqual(replay.assessment,sampler.last_ack.assessment)
+        await self.finish(lane);assessment=self.clock_replay(lane)
+        self.assertEqual(assessment,sampler.last_ack.assessment)
         sources=[r for r in self.records(lane) if r.receipt.connection_id==SOURCE]
         self.assertEqual(len(sources),3)
         for source in sources:
             evidence=strict_json(source.body);self.assertTrue(evidence['output_complete'])
             self.assertEqual(base64.b64decode(evidence['stdout_base64']),tracking(source.receipt.receive_utc_ns))
-        self.assertEqual(replay.assessment.anchor.healthy_samples,2)
+        self.assertEqual(assessment.anchor.healthy_samples,2)
         with self.assertRaisesRegex(ValueError,'once'):await sampler.run()
 
     async def test_unbounded_sampling_exceeds_old_cap_with_bounded_memory(self):
@@ -99,10 +96,8 @@ class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
             emergency.close();writer.abort()
         def records():
             for path in lane.segments:yield from iter_segment_records(path)
-        replay=replay_clock(records(),venue='deribit',environment='production',capture_id='capture',
-            process_session_id='process',provenance=provenance,policy=DEFAULT_POLICY,
-            expected_pin=lane._clock.pin,max_assessments=10002)
-        self.assertEqual(replay.assessment,sampler.last_ack.assessment)
+        assessment=replay_clock(records(),provenance=provenance,policy=DEFAULT_POLICY,pin=lane._clock.pin)
+        self.assertEqual(assessment,sampler.last_ack.assessment)
 
     async def test_unavailable_measurement_is_durable_unaligned_then_recovers(self):
         calls=[]
@@ -113,7 +108,7 @@ class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
         lane,sampler=await self.setup_sampler(max_samples=4,read=read)
         result=await sampler.run();self.assertEqual(result['failures'],1)
         self.assertTrue(sampler.last_ack.assessment.aligned)
-        await self.finish(lane);self.assertTrue(self.replay(lane).assessment.aligned)
+        await self.finish(lane);self.assertTrue(self.clock_replay(lane).aligned)
         source=next(r for r in self.records(lane) if r.receipt.connection_id==SOURCE)
         body=strict_json(source.body);self.assertEqual(base64.b64decode(body['stderr_base64']),b'not running\n')
         assessments=[strict_json(r.body) for r in self.records(lane) if r.channel=='clock_assessments']
@@ -130,7 +125,7 @@ class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
             return await self.read()
         lane,sampler=await self.setup_sampler(max_samples=3,read=read);holder['lane']=lane
         await sampler.run();self.assertTrue(lane.health()['accepting'])
-        await self.finish(lane);self.replay(lane)
+        await self.finish(lane);self.clock_replay(lane)
         bodies=[strict_json(r.body) for r in self.records(lane) if r.receipt.connection_id==SOURCE]
         self.assertEqual(bodies[1]['completed']['monotonic_ns']-bodies[1]['start']['monotonic_ns'],1)
         self.assertGreaterEqual(bodies[1]['uncertainty_ns'],4)
@@ -151,7 +146,7 @@ class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
             release.set()
             with self.assertRaises(asyncio.CancelledError):await task
         self.assertTrue(sampler._terminal);self.assertEqual(sampler.samples,1)
-        await self.finish(lane);self.replay(lane)
+        await self.finish(lane);self.clock_replay(lane)
 
     async def test_stop_during_timer_and_early_timer_failure(self):
         entered=asyncio.Event()
@@ -159,7 +154,7 @@ class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
         lane,sampler=await self.setup_sampler(max_samples=3,wait_until=wait)
         task=asyncio.create_task(sampler.run());await asyncio.wait_for(entered.wait(),5)
         sampler.stop();self.assertEqual((await task)['samples'],1)
-        await self.finish(lane);self.replay(lane)
+        await self.finish(lane);self.clock_replay(lane)
         async def early(deadline):pass
         lane,sampler=await self.setup_sampler(max_samples=3,wait_until=early)
         with self.assertRaisesRegex(ValueError,'timer woke early'):await sampler.run()

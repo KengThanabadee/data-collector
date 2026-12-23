@@ -91,7 +91,7 @@ class LaneTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
                     [replace(original.receipt,clock_epoch=before.clock_epoch),
                      replace(after_record.receipt,clock_epoch=after.clock_epoch)])
                 self.assertEqual([r.body for r in self.native(lane)],[original.body,after_record.body])
-                self.assertEqual(self.clock_replay(lane).assessment,recovered.assessment)
+                self.assertEqual(self.clock_replay(lane),recovered.assessment)
                 self.assertEqual(lane.health()['failure_controls_durable'],0)
                 self.assertTrue(all(event['timing_basis']=='process_monotonic' for event in self.controls(lane)))
 
@@ -128,7 +128,7 @@ class LaneTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
             self.assertEqual(digest(stored.to_bytes()),ack.raw_sha256)
             self.assertTrue(ack.timing_valid)
         self.assertEqual([ack.ingress_ordinal for ack in (raw_a,raw_b,raw_c)],[0,1,2])
-        self.assertEqual(self.clock_replay(lane).assessment,c.assessment)
+        self.assertEqual(self.clock_replay(lane),c.assessment)
         self.assertEqual(lane.health()['clock']['pin']['count'],3)
         self.assertTrue(all(r.receipt.clock_epoch!=PENDING_CLOCK_EPOCH for r in self.records(lane)))
 
@@ -287,7 +287,7 @@ class LaneTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
             ack=await asyncio.wait_for(future,5);await asyncio.wait_for(lane.test_task,5)
         self.assertFalse(ack.timing_valid)
         self.assertIsNone(ack.receive_to_durable_ns)
-        self.assertEqual(self.clock_replay(lane).pin.count,1)
+        self.clock_replay(lane);self.assertEqual(lane._clock.pin.count,1)
 
     async def test_receive_to_durable_deadline_failure_keeps_raw_and_reports_measured_latency(self):
         lane,_=self.lane();await self.measured(lane)
@@ -329,7 +329,7 @@ class LaneTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):await asyncio.wait_for(task,5)
         self.assertEqual([r.receipt.connection_id for r in self.records(lane)[:2]],
                          [SOURCE,'control:clock-assessment'])
-        self.assertEqual(self.clock_replay(lane).pin.count,1)
+        self.clock_replay(lane);self.assertEqual(lane._clock.pin.count,1)
         self.assertEqual(lane.queue.health()['bytes'],0)
 
     async def test_failed_clock_write_never_acknowledges_dependent_raw(self):

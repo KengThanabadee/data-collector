@@ -5,7 +5,7 @@
 Data Collector is one program with two live paths: the minute grid (`minute-capture`) and the Binance and Bybit event streams (`capture`).
 
 - `data_collector/`: the minute grid in `minute*.py`; the event streams in `app.py`, `binance_capture.py`, `rawrun.py`, `lane.py`, `writer.py`, `journal.py`, `segments.py`, `queues.py` and `clock*.py`. Keep the package flat, because each event run stores a copy of `data_collector/*.py`.
-- `tests/`: `unittest` suites with synthetic and recorded fixtures. `test_golden.py` proves the on-disk formats stay the same.
+- `tests/`: `unittest` suites with synthetic and recorded fixtures. `test_golden.py` proves the on-disk formats stay the same. Leave `tests/fixtures/golden` out of code searches (`git grep PATTERN -- ':!tests/fixtures/golden'`): it holds copies of the removed code.
 - `config/`: the two event-stream configs.
 - `experiments/`: research notebooks and bounded probes. The notebooks are the owner's research. Generated captures belong in ignored `data/` or `experiments/results/`.
 - `SPEC.md` is the contract of both paths. `docs/` holds the collection scope, feeds, run instructions, acceptance gates and research. `docs/agents/` configures the engineering skills.

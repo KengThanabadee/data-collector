@@ -51,7 +51,7 @@ flowchart TB
 
 ## Quick start
 
-You need Python 3.12. Every feed is public, so no API key is needed.
+You need Python 3.12 and the `zstd` command. Every feed is public, so no API key is needed.
 
 ```sh
 python3.12 -m venv .venv

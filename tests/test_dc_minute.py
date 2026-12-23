@@ -1,7 +1,5 @@
 import asyncio
-from contextlib import redirect_stdout
 from dataclasses import replace
-import io
 import json
 from pathlib import Path
 import tempfile
@@ -10,7 +8,6 @@ from unittest.mock import patch
 
 from aiohttp import web
 
-from data_collector.cli import main
 from data_collector.minute import capture_minutes, read_minute
 from data_collector.minute_files import body_bytes, dumps, process_lock
 from data_collector.minute_config import Config
@@ -240,14 +237,3 @@ class DeribitMinuteTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "another environment"):
             await self.capture(minutes=1)
         self.assertEqual(len(self.requests), captured)
-
-    async def test_minute_read_command_exports_verified_index_and_responses(self):
-        await self.capture(minutes=1)
-        output = io.StringIO()
-        with redirect_stdout(output):
-            code = main(["minute-read", "--data-root", str(self.config.data_root),
-                         "--slot", "2026-11-08T07:21:00Z"])
-        self.assertEqual(code, 0)
-        exported = json.loads(output.getvalue())
-        index, records = read_minute(self.config.data_root, SLOT)
-        self.assertEqual(exported, {"index": index, "records": records})
