@@ -213,8 +213,12 @@ class GoldenMinuteTests(GoldenFixtureTest):
             self.assertEqual(len(result["records"]), requests)
             self.assertEqual(set(result["index"]["requests"].values()), {"ok"})
 
-    def test_minute_read_returns_the_archived_minutes(self):
-        results = self.read(self.golden_copy("minute"))
+    def test_minute_read_returns_the_archived_minutes_and_explains_a_missing_one(self):
+        root = self.golden_copy("minute")
+        code, refused = run_cli(["minute-read", "--data-root", root, "--slot", "2026-11-08T07:21:00Z"])
+        self.assertEqual(code, 1)
+        self.assertRegex(refused["error"], "no minute 2026-11-08T07:21Z in .*#stop-and-restart.*pre-cleanup-2026-11")
+        results = self.read(root)
         self.check_minutes("minute", results, 23)
         self.assertEqual({key for result in results.values() for key in result}, {"index", "records"})
 

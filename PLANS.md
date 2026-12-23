@@ -54,11 +54,31 @@ The repository held two retired designs beside the working collector: the origin
 - **What is recorded and every file format stayed the same.** `tests/test_golden.py` compares new output with archives written by the tagged code.
 - **The program shrank from about 17,400 to 6,000 lines**, and the tests from about 15,000 to 5,100 lines. There are now 208 tests.
 - **Names:** one package `data-collector`, version 0.2.0, and the configs `binance-events.toml` and `bybit-events.toml`.
-- **What the tag is for:** use a checkout of it to read archives of the Deribit program, to verify other old kinds of run, and to read the removed documents and the notes on the old order-book runs. trading-bot's `bot.convert` needs it too.
+- **What the tag is for:** use a checkout of it to [read older archives](#read-an-older-archive), and to read the removed documents and the notes on the old order-book runs. trading-bot's `bot.convert` needs it too.
 
 ```sh
 git show pre-cleanup-2026-11:PLANS.md
 ```
+
+### Read an older archive
+
+The older recordings in `data/` need the old code. Check it out once, in a folder of its own beside this one:
+
+```sh
+git worktree add --detach ../data-collector-old pre-cleanup-2026-11
+```
+
+**Archives of the Deribit program** are in `data/production`, `data/export-validation` and `data/validation-delivery`. One archive is one folder that holds a `manifest.json`. This command checks its checksums and prints a summary; it changes nothing in the archive:
+
+```sh
+ARCHIVE="$PWD/data/production/snapshots/2026/10/19/manual/31bdc7e6-4108-4505-b9e4-d707b64d3cfd/BTC"
+PYTHON="$PWD/.venv/bin/python"
+(cd ../data-collector-old && "$PYTHON" -m option_collector verify "$ARCHIVE")
+```
+
+**Old event runs** are in `data/v2-live-discovery/runs`. In the last line, use `-m data_collector verify-run` with the run folder instead.
+
+**The first probes** in `data/v2-probes` have no command. The present code reads their segments: `iter_segment_records(folder)` in `data_collector.segments`, for each folder in `archive/segments/`. One of the four probes is empty.
 
 ## Next
 

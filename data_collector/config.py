@@ -8,12 +8,11 @@ from pathlib import Path
 import re
 import tomllib
 
+from . import RETIRED_TAG
 from .contracts import canonical, digest, integer, text
 
 SCHEMA = "dc.config/2"
 MAX_CONFIG_BYTES = 64 * 1024
-# The last commit that captures and verifies the retired run kinds.
-RETIRED_TAG = "pre-cleanup-2026-11"
 
 
 @dataclass(frozen=True)
