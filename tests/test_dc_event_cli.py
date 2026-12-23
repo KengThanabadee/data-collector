@@ -1,5 +1,6 @@
 """Operators run the Binance and Bybit event streams through the command line."""
 import base64
+import asyncio
 from contextlib import redirect_stdout
 import io
 from pathlib import Path
@@ -8,8 +9,9 @@ import signal
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from data_collector.app import run
 from data_collector.cli import main
@@ -17,7 +19,7 @@ from data_collector.contracts import RawRecord, canonical, strict_json
 from data_collector.segments import iter_segment_records
 from data_collector.writer import recover_session
 from tests.helpers import (CONFIG, BINANCE_EVENTS, BYBIT_LIQUIDATION, BYBIT_OPTION_TRADE, AppHarness,
-    BinanceEventSession, BybitEventSession, liquidation_push)
+    BinanceEventSession, BybitEventSession, liquidation_push, tracking)
 
 
 BINANCE = CONFIG / 'binance-events.toml'
@@ -25,6 +27,7 @@ BYBIT = CONFIG / 'bybit-events.toml'
 # Two of these pushes fill the smallest raw segment that a config accepts, 1 MiB.
 PUSHES = [liquidation_push(number, 300_000) for number in range(5)]
 LAST_PUSH = liquidation_push(5)
+GIB = 1024 ** 3
 # `capture` on the config named by argv[1], fed by PUSHES until the process is killed.
 UNBOUNDED_CAPTURE = '''import sys
 from tests.test_dc_event_cli import LAST_PUSH, PUSHES, EventCommandTests
@@ -108,6 +111,77 @@ class EventCommandTests(AppHarness, unittest.TestCase):
         self.assertTrue(verified['archive_verified'])
         self.assertFalse(verified['feed_plan_initialization_verified'])
 
+    def test_the_frame_and_byte_limits_end_a_complete_run(self):
+        samples = BINANCE_EVENTS['samples']
+        size = len(samples['ack'].encode()) + len(samples['!forceOrder@arr'].encode())
+        for name, limit in (('max_frames', 2), ('max_bytes', size)):
+            with self.subTest(limit=name):
+                self.session = BinanceEventSession()
+                code, captured = self.capture(BINANCE, duration_seconds='3', **{name: str(limit)})
+                self.assertEqual((code, captured['status'], captured['stop_reason']), (0, 'raw_capture_complete', name))
+                self.assertEqual((captured['frames'], captured['bytes']), (2, size))
+                code, verified = self.command('verify-run', captured['root'])
+                self.assertEqual((code, verified['feed_plan_initialization_verified']), (0, True), verified)
+
+    def test_a_filling_disk_stops_the_run_and_what_was_recorded_still_verifies(self):
+        """Either limit stops it: 5 GiB, or 10% of the disk."""
+        for free, total in ((5 * GIB - 1, 20 * GIB), (99 * GIB, 1000 * GIB)):
+            with self.subTest(free=free):
+                before = set(self.root.glob('runs/*'))
+                def usage(path):
+                    recording = any((run / 'ready.json').exists() for run in set(self.root.glob('runs/*')) - before)
+                    return SimpleNamespace(total=total, free=free if recording else total)
+                self.session = BinanceEventSession()
+                with patch('shutil.disk_usage', usage):
+                    code, captured = self.capture(BINANCE, duration_seconds='3')
+                self.assertEqual((code, captured['status']), (1, 'failed'))
+                self.assertEqual(captured['error'], 'ValueError: disk free below stop threshold')
+                export = Path(captured['root']) / 'events.jsonl'
+                code, verified = self.command('verify-run', captured['root'], '--export', str(export))
+                self.assertEqual((code, verified['archive_verified']), (0, True), verified)
+                self.assertIn(BINANCE_EVENTS['samples']['!forceOrder@arr'].encode(), self.exported_pushes(captured, export))
+
+    def test_a_full_disk_at_the_start_records_nothing_and_verify_run_says_so(self):
+        for free, total in ((5 * GIB - 1, 20 * GIB), (99 * GIB, 1000 * GIB)):
+            with self.subTest(free=free), patch('shutil.disk_usage', return_value=SimpleNamespace(total=total, free=free)):
+                self.session = BinanceEventSession()
+                code, captured = self.capture(BINANCE)
+                self.assertEqual((code, captured['status'], self.session.sockets), (1, 'failed', []))
+                self.assertRegex(captured['error'], '^ValueError: disk free below .*stop threshold$')
+                code, refused = self.command('verify-run', captured['root'])
+                self.assertEqual(code, 1)
+                self.assertRegex(refused['error'], 'nothing was recorded.*disk free below.*#how-a-run-ends')
+
+    def test_a_start_without_a_good_clock_or_a_venue_fails_after_its_timeout(self):
+        async def wrong_clock(*args):
+            return 0, tracking(self.observe()[0], _4='5'), b''
+        with patch.object(self, 'clock_read', wrong_clock):
+            self.session = BybitEventSession()
+            code, captured = self.capture(BYBIT, warmup_timeout_seconds='1')
+        self.assertEqual((code, captured['error']), (1, 'TimeoutError: clock warmup timeout'))
+        self.assertEqual(self.session.sockets, [])
+        self.session.ws_connect = AsyncMock(side_effect=OSError('network unavailable'))
+        code, captured = self.capture(BYBIT, bootstrap_timeout_seconds='1')
+        self.assertEqual((code, captured['error']), (1, 'TimeoutError: bybit initialization deadline'))
+
+    def test_a_subscription_that_is_never_confirmed_is_tried_again(self):
+        self.session = BybitEventSession()
+        connect = self.session.ws_connect
+        async def first_stays_silent(url, **kwargs):
+            socket = await connect(url, **kwargs)
+            if len(self.session.sockets) == 1:
+                socket.send_str = AsyncMock()
+            return socket
+        self.session.ws_connect = first_stays_silent
+        code, captured = self.capture(BYBIT, timeout_seconds='1')
+        self.assertEqual((code, captured['status']), (0, 'raw_capture_complete'), captured)
+        self.assertEqual((captured['connections'], captured['initialized_connections']), (3, 2))
+
+    def test_verify_run_says_what_a_folder_without_a_result_needs(self):
+        code, report = self.command('verify-run', str(self.root.parent))
+        self.assertEqual(code, 1)
+        self.assertRegex(report['error'], 'no result.json in .*still recording.*#recover-a-run.*pre-cleanup-2026-11')
+
     def test_verify_run_names_the_tag_that_still_reads_a_retired_run(self):
         run_root = self.root.parent / 'retired'
         run_root.mkdir()
@@ -189,9 +263,12 @@ class EventCommandTests(AppHarness, unittest.TestCase):
         return code, report
 
     def capture_command(self, config):
+        self.reads = 0
         async def local_run(value, **kwargs):
-            return await run(value, session_factory=lambda: self.session, observer=self.observe,
-                clock_read=self.clock_read, clock_wait=self.clock_wait, **kwargs)
+            # A run that does not end by itself is stopped like Ctrl-C, and its result then shows that.
+            async with asyncio.timeout(20):
+                return await run(value, session_factory=lambda: self.session, observer=self.observe,
+                    clock_read=self.clock_read, clock_wait=self.clock_wait, **kwargs)
         with patch('data_collector.cli.run', side_effect=local_run):
             return self.command('capture', '--config', str(config))
 
