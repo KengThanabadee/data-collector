@@ -1,150 +1,104 @@
-# DC v2 feed catalogue
+# Feeds
 
-Current selection: **8 November 2026**, [local collection scope](COLLECTION_SCOPE.md): one 1-minute grid fired at :00 UTC across Deribit, Bybit and Binance, plus three event streams (Binance `!forceOrder@arr`, Bybit `allLiquidation` for the hedge perps, Bybit option `publicTrade`) and metadata stored on change. All 100 ms book and ticker streams are not_enabled. This selection overrides the historical capability recipes below. Selection is not runtime qualification; the minute-snapshot service is not built yet. The 31 October 100 ms selection is in [history/COLLECTION_SCOPE_2026-10-31.md](history/COLLECTION_SCOPE_2026-10-31.md).
+This document lists where each recorded feed comes from, what is special about it, which feeds were looked at and left out, and the limits of each venue. The [collection scope](COLLECTION_SCOPE.md) says why a feed is recorded. The [specification](../SPEC.md) says how it is stored.
 
-Research uses Deribit BTC/ETH options and Binance USDⓈ-M perps; trading cost comes from Bybit and Binance. This consumer mapping does not enable additional live feeds.
+The venue rules below come from the official documentation as read on 23 October 2026, unless a line says that we observed it.
 
-Frozen documentation review: **23 October 2026, Asia/Bangkok**, catalogue `dc-feeds/2.1`. This is a documentation freeze, not a live capture report. Sources below were opened during the review. Binance redirects and inaccessible documentation are recorded explicitly. [Source acquisition evidence](source-evidence.json) separates the successful web-reader review from bounded direct-download attempts; four direct source bodies were saved and other direct downloads failed DNS/TLS. This is not a claim that every original page/schema body is already bundled. Before shipping an adapter, archive the exact applicable schema/document body, retrieval time, redirect chain and SHA256 with its fixture evidence; do not substitute a mutable URL for a release source bundle.
+## Recorded
 
-Capability vocabulary: `supported` = current official documentation establishes a public capability; `unsupported` = explicitly excluded by that feed; `access_required` = needs entitlement/authentication; `not_verified` = evidence incomplete; `not_enabled` = available profile intentionally not selected. Capability and activation are separate columns in the release manifest. Earlier 100 ms profiles have measured captures that remain historical; acceptance for the 8 November minute profile remains unverified. A documented capability can have a mandatory implementation evidence gate.
+### Deribit
 
-Discovery and instrument metadata from Deribit instruments, Binance exchangeInfo and Bybit instruments-info are stored when they change. The Deribit minute sampler subscribes new listings from that metadata and retires expired options at 08:00 UTC. Each minute writes one index line listing every expected request as ok, error, timeout or missed; a missed minute is a recorded gap, never backfilled. Acceptance is defined in [COLLECTION_SCOPE.md](COLLECTION_SCOPE.md). The 120-second listing deadline, per-version ACK/first-push coverage and Bybit PreLaunch rules below belong to the superseded 100 ms profile.
+REST requests go to `https://www.deribit.com/api/v2/`, the WebSocket connection to `wss://www.deribit.com/ws/api/v2`. Every reply carries the server time in `usOut` (microseconds).
 
-Every release manifest expands the family rows below into venue/environment/product/native-symbol/feed records and freezes: capability/reason/source IDs; selected profile; endpoint/route/topic; seed/depth limit; cadence/aggregation; native time units; sequence/ID scope and resets; trade side/exclusions; rate-pool/connection/subscription budgets; bootstrap/recovery rule; metadata/universe versions; evidence and readiness. Startup fails if any enabled row lacks a resolved value or gate evidence. Null/unknown values are permitted only for explicitly disabled rows.
+| Data | Request |
+|---|---|
+| Futures book summary | `public/get_book_summary_by_currency`, `kind=future`, BTC and ETH |
+| Indexes | `public/get_index_price` for `btc_usd`, `eth_usd`, `usdt_usd`, `btc_usdt`, `eth_usdt` |
+| DVOL, Deribit's volatility index | `public/get_index_price` for `btcdvol_usdc` and `ethdvol_usdc` |
+| Perpetual ticker | `public/ticker` for `BTC-PERPETUAL` and `ETH-PERPETUAL` |
+| Option and dated-future tickers | WebSocket channel `ticker.<name>.agg2` |
+| Instrument list | `public/get_instruments` every minute |
 
-## 1. Product and currency coverage
+- Contract sizes differ: a future or perpetual can be counted in USD, an option in coins. Look the contract up in the stored instrument list before you compare sizes.
+- `mark_iv` is Deribit's own model value. It is not the volatility of the middle between bid and ask.
+- Options expire at 08:00 UTC, and new ones are listed around the same time and during the day.
 
-| Venue / native family | BTC/ETH discovery and variants | Book profile / capability | Trades + references / capability | Mandatory boundary |
-|---|---|---|---|---|
-| Deribit spot native matching | `get_instruments`, currency variants and routing metadata | not_enabled — outside selected options research capture | not_enabled — outside selected options research capture | Unit mapping is per contract, not the derivatives USD amount rule applied to spot. |
-| Deribit spot routed | Same discovery; retain actual venue/routing flags | not_enabled — outside selected options research capture | not_enabled — outside selected options research capture | Missing trade feed is a declared exclusion, not silent capture failure or native Deribit flow. |
-| Deribit perpetual / dated future | `kind=future` plus settlement/contract metadata; coin and linear variants | Selected each minute: futures book summary (REST), dated-future `ticker.<name>.agg2` through the WS sampler, BTC/ETH-PERPETUAL ticker (REST); 100 ms book/ticker not_enabled — microstructure out of scope | Trades, funding and bars not_enabled — history available from Deribit APIs and history.deribit.com | Retain USD vs coin amount units and predicted/current/realized funding semantics. |
-| Deribit inverse options | BTC/ETH base with matching native BTC/ETH settlement, all strikes/expiries/states | Selected each minute: `ticker.<name>.agg2` through the WS sampler. `book.<id>.none.20.100ms`, full-depth and diff not_enabled — microstructure out of scope [D1,D5] | `ticker.<id>.100ms` not_enabled — replaced by the minute sampler; `trades.option.<currency>.100ms` not_enabled — downloadable from history.deribit.com; indexes `btc_usd`, `eth_usd`, `usdt_usd`, `btc_usdt`, `eth_usdt` and DVOL selected each minute by REST [D5] | Never treat mark IV as midpoint IV. |
-| Deribit USDC linear options and indexes | BTC_USDC/ETH_USDC native metadata remains append-only | not_enabled — nearly all liquidity is in inverse options | not_enabled — nearly all liquidity is in inverse options; includes their indexes | Never route linear option feeds or their index dependencies into the selected inverse profile. |
-| Deribit combos | `get_combo_ids/get_combos/get_combo_details`, separate namespace/legs | not_enabled — outside selected single-leg options capture | not_enabled — outside selected single-leg options capture | A documented private channel is not a public market tape. Do not manufacture combo books from leg sums. |
-| Binance spot | `/api/v3/exchangeInfo`, underlying/base BTC/ETH variants, native filters | not_enabled — outside selected USDⓈ-M trading universe | not_enabled — outside selected USDⓈ-M trading universe | Seed does not establish untouched levels beyond5000. |
-| Binance UM perpetual / dated future | `/fapi/v1/exchangeInfo`, native contract type/settlement, verify product classification | Selected each minute: REST depth limit 20 and open interest for about 100 configured symbols, guarded on `x-mbx-used-weight-1m`. `depth20@100ms`, `@bookTicker`, diff and REST seed not_enabled — 100 ms streams, microstructure out of scope [B2,B3] | Selected all-symbol `!forceOrder@arr` liquidations on `/market`; `@aggTrade` not_enabled — downloadable from data.binance.vision; mark/index/funding/ticker/contractInfo not_enabled — history downloadable [B3,B4] | UM/CM merged routing does not merge instrument identity or budgets incorrectly. |
-| Binance CM perpetual / dated future | `/dapi/v1/exchangeInfo`; preserve inverse, contract multiplier, `st` and `ps` | not_enabled — outside selected USDⓈ-M trading universe | not_enabled — outside selected USDⓈ-M trading universe | Do not inherit UM depth budget or bridge without checking current CM response/schema. |
-| Binance options | `/eapi/v1/exchangeInfo`, BTC/ETH `optionSymbols`, exact contract filters | not_enabled — low liquidity; documented capability retained [B5,B6] | not_enabled — low liquidity; documented capability retained [B5,B7] | Options capture is scoped to Deribit and Bybit by Keng on 30 October 2026; BO documentation below is reference only. |
-| Binance combos/spreads | No confirmed public listed-combo discovery/book schema in reviewed sources | not_enabled — outside selected USDⓈ-M outright universe | not_enabled — outside selected USDⓈ-M outright universe | Never infer Deribit combo semantics or use private block negotiation as public books. |
-| Bybit spot | `/v5/market/instruments-info?category=spot` [Y1] | not_enabled — outside selected options capture | not_enabled — outside selected options capture | Standard/full excludes RPI; full seed cap still limits untouched depth. |
-| Bybit linear perpetual / dated future | category linear, native `contractType`, settlement and price units [Y1] | BTC/ETH perp ticker selected each minute (REST); WS book not_enabled — L2 downloadable from quote-saver (ob200) | `allLiquidation.<symbol>` selected for the hedge perps (initially BTCUSDT, ETHUSDT); trades, klines and funding not_enabled — downloadable | Prelaunch/auction state has explicit unavailable book semantics. |
-| Bybit inverse perpetual / dated future | category inverse, multiplier and inverse units [Y1] | not_enabled — outside selected options capture; downloadable history | not_enabled — outside selected options capture; downloadable history | Do not equate inverse and linear sizes/hedge P&L. |
-| Bybit options | category option, baseCoin BTC/ETH, expiry/strike/right [Y1] | Selected each minute: REST order book limit 25 for about 100 near-ATM short-dated options; depth beyond those options not_enabled — cost data needed only near ATM [Y2,Y3] | Selected `publicTrade.BTC/ETH` (event stream) and REST tickers per base coin each minute; `tickers.<symbol>` WebSocket not_enabled — 100 ms stream replaced by the minute read; settlement from new-delivery-price daily [Y5,Y6] | Option ticker is a separate schema, not a derivatives delta ticker. |
-| Bybit listed spreads | Spread instrument/leg discovery must be verified separately | not_enabled — outside selected options capture | not_enabled — outside selected options capture | Use spread identity/legs and separate feed coverage, not duplicated outright quantities. |
+### Bybit
 
-Only the selections above (the minute grid, the three event streams and metadata) remain in scope. Other historical capabilities are not_enabled with the stated reasons; unresolved evidence does not enable them. Release reports list blocked and empty-by-discovery families separately. Discovery records a family with zero matching contracts rather than pretending the exchange cannot support it.
+REST requests go to `https://api.bytick.com/`, event streams to `wss://stream.bytick.com`. These are Bybit's alternative addresses. The usual ones, `api.bybit.com` and `stream.bybit.com`, could not be reached from Keng's network.
 
-## 2. Supplementary families and inclusions
+| Data | Request or topic |
+|---|---|
+| Option tickers | `/v5/market/tickers`, `category=option`, one request per coin |
+| Option order books | `/v5/market/orderbook`, `category=option`, 25 levels |
+| Perpetual ticker | `/v5/market/tickers`, `category=linear`, BTCUSDT and ETHUSDT |
+| Instrument lists | `/v5/market/instruments-info` every hour |
+| Risk-limit tiers | `/v5/market/risk-limit` every hour |
+| Option settlement prices | `/v5/market/new-delivery-price` once a day, for USDT and USDC options |
+| Liquidations | `/v5/public/linear`, topic `allLiquidation.<symbol>` |
+| Option trades | `/v5/public/option`, topics `publicTrade.BTC` and `publicTrade.ETH` |
 
-| Family | Profile and capability | Granularity, exclusions and acceptance |
+- Option trades are subscribed by coin, not by option. In each trade, `i` is the trade ID and `S` the side of the trader who took the price. `seq` is not a trade ID, because several trades can share it.
+
+### Binance USDⓈ-M futures
+
+REST requests go to `https://fapi.binance.com/`, the event stream to `wss://fstream.binance.com/market/stream`.
+
+| Data | Request or stream |
+|---|---|
+| Order book | `/fapi/v1/depth`, `limit=20` |
+| Open interest | `/fapi/v1/openInterest` |
+| Instrument list | `/fapi/v1/exchangeInfo` every hour |
+| Liquidations | `!forceOrder@arr` |
+
+- Binance sends at most one liquidation per symbol per second, so this is not a complete list of liquidations.
+- The liquidation stream must use the `/market` address. On 31 October 2026 we saw that `/public` accepts the subscription and then sends nothing.
+- The stream can also carry COIN-M contracts (margined in coins). All rows are kept. In each row, `st` tells the two kinds apart.
+
+## Left out
+
+None of these is recorded. Trades, bars and funding that can be downloaded are listed in the [collection scope](COLLECTION_SCOPE.md#not-recorded-because-it-can-be-downloaded).
+
+| Venue | Feed | Reason |
 |---|---|---|
-| Bybit RPI book | not_enabled — outside selected options ticker/trade capture [Y7] | Historical RPI capability does not enable capture. |
-| Bybit liquidation | Selected `allLiquidation.<symbol>` for the hedge perps (initially BTCUSDT and ETHUSDT) on the linear public route [Y8] | Event stream on the V2 path; freeze schema evidence and recorded-reply fixtures before shipping. |
-| Bybit insurance / ADL / price-limit statistics | not_enabled — outside selected options ticker/trade capture; exact schema remains not_verified | Catalogue and fixture needed before activation. Aggregate public risk statistics are not individual participant orders. |
-| Binance futures liquidation | Selected all-symbol `!forceOrder@arr` on `/market`; no liquidation archive | At most one liquidation per symbol per second, not an exhaustive tape. On 31 October `/public` ACKed but delivered nothing; ACK alone does not prove delivery. Preserve the full all-symbol raw feed independently of the configured book/trade list; freeze schema evidence before shipping. |
-| Binance futures agg trades | not_enabled — downloadable from data.binance.vision; `@aggTrade` supported family [B3] with granularity fixture gate | Save aggregate ID and first/last native trade IDs when present, maker side and time. Insurance/ADL exclusions must be established from current schema before enabling; cannot claim every matching-engine fill. |
-| Binance futures RPI | not_enabled — full/RPI depth outside selected top-20 features; schema not_verified [B3] | Separate profile; do not union/sum with standard book. |
-| Binance spot risk / options liquidation / combos | not_enabled — outside selected USDⓈ-M profile; schema not_verified | No inferred parity with futures. |
-| Deribit liquidation/risk | Separate risk feed not_enabled — outside selected options profile; native flags remain in recorded trades [D5] | Preserve original flags; do not infer exhaustive liquidations from them. |
-| Deribit Starbase / institutional L3 | not_enabled — full-depth/L3 outside selected top-20 features; private entitlement also required [D2] | Current DC internet-WebSocket profile is L2. No hidden/L3/queue-position claim; adding institutional capture requires a separate entitlement/transport profile. |
-| Funding/settlement/history, all venues | not_enabled — downloadable history, except Bybit option settlement: `/v5/market/new-delivery-price` is read daily because it keeps only the latest 200 days. Bybit risk-limit tiers are stored on change. | No funding for a spot or expiring option unless metadata actually establishes it. Predicted funding ≠ realized funding; historical acquisition time ≠ time known to collector. |
+| Deribit | Option order books every 100 ms, `book.<name>.none.20.100ms` | order-book detail is out of scope; the ticker has the best bid and ask with size |
+| Deribit | Option tickers every 100 ms, `ticker.<name>.100ms` | replaced by the last ticker before each minute |
+| Deribit | Option trades, `trades.option.<currency>.100ms` | downloadable |
+| Deribit | Index stream, `deribit_price_index.<index>` | replaced by the index read each minute |
+| Deribit | Futures order books and tickers every 100 ms | order-book detail is out of scope |
+| Deribit | USDC options and their indexes | nearly all liquidity is in the inverse options |
+| Deribit | Combos (several options traded as one) and spot | outside the option research |
+| Deribit | Order-by-order data for institutions | needs a private agreement; order-book detail is out of scope |
+| Binance | `bookTicker` and `depth20@100ms` | replaced by the order book read each minute |
+| Binance | `aggTrade` | downloadable |
+| Binance | Mark price, index and funding streams | downloadable |
+| Binance | Options | low liquidity; decided on 30 October 2026 |
+| Binance | Spot and COIN-M futures | outside the USDⓈ-M trading universe |
+| Binance | Order books with retail-only orders (RPI) | order-book detail is out of scope |
+| Bybit | Option tickers over WebSocket, `tickers.<symbol>` | replaced by the tickers read each minute |
+| Bybit | Order books of the other options | trading cost matters only near the money and for short expiries |
+| Bybit | Perpetual order books and trades | downloadable |
+| Bybit | Spot, inverse contracts and spreads | outside the option research |
+| Bybit | Insurance, forced-deleveraging and price-limit data; RPI order books | outside the option research |
 
-Downloadable Bybit funding history uses `/v5/market/funding/history`, at most 200 rows per request; the 1,000-row kline limit does not apply to funding.
+An outside library, Cryptofeed, was also looked at and not adopted; see [the assessment](CRYPTOFEED_EVALUATION.md).
 
-Historical reference acquisition catalogue (not an activation allowlist; only the minute-grid reads, metadata and settlement listed in COLLECTION_SCOPE.md run, all other jobs not_enabled — downloadable history or outside the selected scope): Deribit `get_instruments`, `get_combo_*`, `get_book_summary_by_currency`, `get_index_price`, `get_delivery_prices`, `get_funding_rate_history`, public trade-history methods; Binance spot `exchangeInfo/depth/trades/aggTrades/klines`, UM/CM `exchangeInfo/depth/premiumIndex/fundingRate/openInterest` and documented delivery/contract fields, options `exchangeInfo/depth/index/mark/openInterest/exerciseHistory/trades`; Bybit `/v5/market/instruments-info`, `orderbook/full_orderbook`, tickers, funding/history, new-delivery-price and public recent-trade endpoints. **These are intended families, not permission to call arbitrary private endpoints:** release expands exact path/params/weights/pagination/retention per profile from official schema. Unresolved history bounds or absent pagination keep that backfill job disabled; live capture need not wait for optional backfill. Deribit History API trades are trades, not historical book snapshots.
+## Venue limits
 
-## 3. Identity, timestamps and bootstrap recipes
-
-### D: Deribit [D1–D5]
-
-Current selection (8 November 2026): a WS sampler subscribes `ticker.<name>.agg2` for every BTC/ETH option and dated future and, at each :00 UTC minute, writes the last raw value per instrument with its venue timestamp, receive time and connection ID; a value received before the current connection's subscribe ACK is marked stale. It subscribes new listings from stored metadata and retires expired options at 08:00 UTC. Futures book summary, the five indexes, DVOL and BTC/ETH-PERPETUAL ticker are REST reads on the same grid. All 100 ms channels are not_enabled.
-
-Superseded 100 ms recipe (31 October 2026, kept as history): `book.<id>.none.20.100ms` must be verified as a complete top-20 replacement on every push. Pushes have keys asks/bids/change_id/instrument_name/timestamp and no type; initialize only at the first push after the subscribe ACK, never by testing type == snapshot; never apply the historical diff recipe below to this channel. Ticker is per instrument; trades use `trades.option.BTC.100ms` and `trades.option.ETH.100ms`. Subscribe `instrument.state.option.<currency>` and reconcile immediately, audit REST every 300 seconds, subscribe new options within 120 seconds of native creation and retire expired ones. Full-depth/diff recipe below is not_enabled.
-
-JSON-RPC `wss://www.deribit.com/ws/api/v2`; production/testnet roots are distinct. Default public interval100ms; raw is authenticated and never silently requested. Initial `book.<id>.<interval>` full snapshot, then `[action,price,amount]` updates; require `prev_change_id == prior change_id` per book/epoch. Duplicate same-ID/hash is a derived no-op; conflict or broken predecessor invalidates and resubscribes for a fresh snapshot. Preserve full initial depth and native action semantics. Timestamps are native milliseconds; trade IDs/sequences stay scoped to native instrument, not timestamps or currency alone. Preserve native `direction`; validate its taker mapping separately. Ticker fields are own native values, not recomputed Greeks.
-
-Record subscribe responses, heartbeat and connection-scoped state. Initial proposal heartbeat10s, watchdog30s, control budget1request/s, at most8WS plus4HTTP sockets across this DC instance; other clients share the documented32connections/IP limit [D4]. Public REST credit costs and max subscription capacity are release gates: freeze the observed/current account/IP credit policy and shard plan before full universe. Pilot max64symbols/connection and50channels/subscribe is a collector cap, not a vendor guarantee. Reset/reconnect refreshes subscriptions; `.raw` credentials never enter archive.
-
-### BS: Binance spot — not_enabled (outside selected USDⓈ-M universe) [B1]
-
-Use `wss://stream.binance.com:9443`, lower-case topics; default milliseconds, optional microsecond mode must be a separate feed config. Buffer diff messages, fetch `/api/v3/depth?limit=5000`, reject a seed older than first buffered `U`, discard messages through seed, bridge its update range. Thereafter a future `U > local_u+1` is a hole; discard old ranges and apply absolute sizes/zero deletions. Freeze exact inclusive boundary fixtures from current official algorithm; no UM `pu` assumption. Native trade `t` is scoped to symbol/incarnation; `m=true` maps buyer-maker to sell aggressor only under the validated native rule. Maintain `trade` and `aggTrade` as distinct sources, never summed.
-
-Book coverage is seeded5000 plus updated known levels; unknown deeper levels stay unknown even if best prices later approach the seed boundary. Partial depth snapshots are a separately labelled alternative, not a replacement full seed. BookTicker has its own update semantics; it cannot anchor an L2 book.
-
-### BF: Binance UM/CM [B2–B4]
-
-Current selection (8 November 2026): REST depth limit 20 and open interest for about 100 configured UM symbols each minute at :00 UTC, guarded on `x-mbx-used-weight-1m` because the per-IP weight budget is shared with the trading bot; a request skipped by the guard is recorded as missed. All-symbol `!forceOrder@arr` liquidations stay on the `/market` route as an event stream, limited to at most one per symbol per second; the public route ACKed without delivery on 31 October. bookTicker, depth20@100ms and aggTrade (the 31 October selection) are not_enabled. CM, other global arrays, funding and the historical diff recipe below are not_enabled — outside the selected profile or downloadable history.
-
-Historical diff depth uses `.../public/...`; aggTrade and mark/reference use `.../market/...` on approved fstream/dstream route. A bare unrouted connection does not establish mark subscription. Buffer then REST seed; UM seed1000, discard `u < lastUpdateId`, first accepted range spans seed, subsequent `pu == previous u`, zero deletes. CM has its own gated schema/seed fixture; do not assume identical depth from an old API. Native `E/T` times are ms unless the exact schema says otherwise.
-
-Merged all-market streams on fstream/dstream contain the same UM+CM universe. Choose one primary route per logical stream; redundancy is opt-in with both raw copies and derived native-ID dedup. `st=1/2` distinguishes UM/CM where provided, `ps` is pair metadata. If `st` is absent, require unambiguous versioned discovery mapping; conflict quarantines the record. Shared fapi/dapi REST pool is2400weight/min [B3], so candidate collector budget1200 shared (not1200 each), weighted by endpoint/depth. No trading quota use. Header usage from other clients reduces available budget.
-
-### BO: Binance options — not_enabled (low liquidity) [B5–B8]
-
-Scope decision, 30 October 2026: not_enabled — low liquidity. The documentation below is retained for reference; it does not enable Binance options capture.
-
-The current official catalogue specifies **fstream `/public`** for contract diff `{symbol}@depth@100ms` (500ms alternative), `U/u/pu`, and `{underlying}@optionTrade` (50ms batch cadence, native `t`, `X=MARKET/BLOCK`, maker flag). Partial book profile is5/10/20levels; it is not the diff stream. REST seed is **eapi `/eapi/v1/depth`**, max1000, `lastUpdateId/T`. Market route documents index, option mark, OI and new symbol. Native timestamps ms. This resolves the earlier uncertainty about which documentation describes the current public stream; legacy examples are not sufficient.
-
-**BO gate before enabling:** save current exchangeInfo and choose one actually listed BTC and ETH option; prove subscription ACK and contract-vs-underlying stream naming/case; pair REST seed IDs with buffered diff IDs; establish the exact first-event inclusive bridge and subsequent `pu` chain with a fixture; force reconnect/resync and verify book vs independent REST at an aligned position; verify reference schemas/cadences and connection limits applicable to options on shared host. The catalogue gives fields but no independently validated current option-specific bootstrap run here. A proposed futures-like bridge is a hypothesis until proven, not copied into a ready adapter. Access/geo restrictions must be reported with exact response. **No live options request or capture was made in this spec task.**
-
-### YS: Bybit standard/options/spread [Y2,Y5,Y6,Y9,Y10]
-
-Current selection (8 November 2026): each minute at :00 UTC, REST option tickers per base coin, REST order book limit 25 for about 100 near-ATM short-dated options and the BTC/ETH perp ticker; `publicTrade.BTC/ETH` on the option route and `allLiquidation.<symbol>` for the hedge perps as event streams; instruments-info and risk-limit tiers stored on change; option settlement from `/v5/market/new-delivery-price?category=option&baseCoin=<coin>&settleCoin=USDT` daily, since it keeps only the latest 200 days. The per-symbol `tickers` WebSocket is not_enabled.
-
-Superseded 100 ms recipe (31 October 2026, kept as history): shard BTC/ETH ticker topics across connections, each under 21,000 characters in its args array and 2,000 option args, with headroom for new listings. A one-time live probe found no rejection in its tested 22,887-character cases. Discovery polled every 60 seconds with complete pagination including PreLaunch, subscribed next-expiry PreLaunch before 08:00 UTC and retired expiry. publicTrade subscriptions still use per-connection sharding under these caps.
-
-Public v5 connections separate spot/linear/inverse/option; spread route/discovery remains a gate because its connect page was inaccessible in this review. Standard/options/spread initial WS snapshot replaces state; then absolute deltas/zero deletes. New snapshot or `u=1` resets the book epoch. Store `u`, cross-sequence `seq`, message `ts` and engine `cts` when supplied (ms). **Monotonic does not prove consecutive:** do not demand `u+1` or use `seq+1` without a documented per-feed rule. Standard fixtures must cover snapshot replay, duplicate/reorder/reset; confidence stays health-only where no predecessor/checksum proof exists. Reconcile with REST periodically without treating a later snapshot as repair of earlier history.
-
-`publicTrade.<symbol>` uses per-trade `i`, native taker `S`, `T`, RPI/block flags; option subscription uses baseCoin and its message ID is preserved. Multiple messages can share `seq`; keep every child and dedup only with validated native trade identity. For options, validate the child-ID scope from fixtures before derived dedup. Ticker spot/option snapshots and futures snapshot/delta must use separate schemas: missing delta field means unchanged only for a documented delta channel, otherwise missing.
-
-Reference/lifecycle cadence freeze: Bybit `tickers.<symbol>` uses100ms derivatives/options and50ms spot [Y6]; options/spot are snapshots, futures can be deltas. Binance options `/market` index and optionMarkPrice use1000ms, new-symbol50ms, OI60s by underlying+expiry [B7]. Deribit lifecycle uses `instrument.state.{kind}.{currency}` [D2]; ticker100ms candidate and index/funding notification intervals require exact channel-schema fields in the release manifest. Funding-history polling candidate300s plus settlement-boundary reconciliation must save realized event/effective timestamps separately. Other unresolved reference cadences stay disabled until their current schema is frozen.
-
-### YF: Bybit full book — not_enabled (full depth outside selected scope) [Y3,Y4]
-
-Use `orderbook.full.<symbol>` with REST `/v5/market/full_orderbook` (seed≤10000/side, delta200ms). Follow the official **Full Order Book Synchronization Procedure** [Y3]: buffer WS first, reject decreasing `seq`, restart buffering on broken `u`; refetch an old seed and discard buffered entries below its `seq`. Initialize only at a buffered delta matching **both seed `seq` and `u`**; that matching delta is already represented by the seed and is not applied twice. A same-`seq`/different-`u` seed requires refetch. If the matching delta is not yet buffered, wait only within bootstrap/byte bounds, otherwise restart. Archive the matched pair and apply only subsequent deltas.
-
-Within the same book epoch, the documented next delta must have `u == local_u + 1`; `seq` may skip. A future `u` gap invalidates and resyncs; an old delta is ignored in derived state. A repeated `u` with identical normalized native book payload is a no-op; conflicting content invalidates rather than overwrites. Check `u=1` reset **before** the stale-ID branch; clear and reseed. Delist/auction empty reset becomes `NO_BOOK`. Full-book continuity may be `sequence_proven` once the matched seed and consecutive chain are verified; this rule must not be generalized to standard/options/RPI/spread books. Seeded depth still excludes unknown untouched levels beyond10000, and standard/full excludes RPI. **YF gate:** fixtures must prove exact seed match, old/mismatched seed retry, `u+1`, skipped `seq`, duplicates/conflicts, `u=1` and gap-triggered resync; live capture/reconciliation remains required before readiness.
-
-## 4. Connection/rate plan
-
-| Pool | Official constraint / source | Collector candidate cap and recovery |
+| Venue | Limit | What the collector does |
 |---|---|---|
-| Binance spot | Historical spot limits [B1] | not_enabled — outside selected USDⓈ-M trading universe. |
-| Binance futures |10incoming/s,1024streams,24h lifetime, server ping3min/pong timeout10min [B4]; REST 2,400 weight/min per IP [B3] | One `/market` socket for `!forceOrder@arr`; pong immediately. Minute REST reads guarded on `x-mbx-used-weight-1m`, with the per-IP budget shared with the trading bot (about 300 of 2,400 per minute). |
-| Binance options | Current shared-host catalogue verified, options-specific limits not independently frozen [B5,B7,B8] | not_enabled — low liquidity. Historical collector candidates are not activation permission. |
-| Deribit |32connections/IP inclHTTP, authenticated raw, account/IP credit policy [D4,D5] | Bounds in D; public REST initial1request/s + per-method cost limit, shared across live/recovery/backfill. Unknown credit cost disables that job. |
-| Bybit | HTTP600requests/5s/IP;≤500connection creations/5min;≤1000marketdata connections/category [Y11] | HTTP5requests/s plus endpoint limits; sharded option sockets with listing headroom, ≤1connect/5s; ping20s/watchdog40s candidate. At most 2,000 option args and 21,000 args-array characters per public connection; confirm enforcement once with a separate live probe. |
+| Binance REST | 2,400 request weight per minute for each IP address, shared with every other program there | 25 requests per second; an order book costs 2 and an open interest 1, so 100 symbols cost 300; keeps 300 for the trading bot |
+| Binance WebSocket | a connection is closed after 24 hours | reconnects and records the gap; at most one connection attempt every 5 seconds |
+| Bybit REST | 600 requests in 5 seconds for each IP address | at most 10 requests per second |
+| Bybit WebSocket | closed when the client stays silent | sends a ping every 20 seconds |
+| Deribit | 32 connections for each IP address; REST costs credits that depend on the account | at most 10 requests per second and one instrument list per second; subscribes up to 500 channels per message |
 
-All connections use bounded exponential reconnect1/2/4…60s plus jitter, respect Retry-After/ban delays, and retry only within capture budgets. Bybit HTTP403frequency ban waits at least10min per source; do not hammer reconnect. On Binance429 pause the shared pool,418stop until declared expiry. Heartbeat reserves bypass only the collector's JSON-control allowance, never an exchange total limit. Rotation overlap cannot be declared valid until new bootstrap/identity checks complete. Discovery, REST recovery, metadata/history and legacy v1 on the same IP must share budgets or run on isolated IPs explicitly; a second process is not a second quota.
+When a venue answers "too many requests", the grid waits as long as the venue asks, also across a restart. For Binance it sends nothing more in that minute.
 
-## 5. Official source register
+## Sources
 
-Each ID below means documentation opened23Oct2026; no live feed certification. Store this catalogue's hash in release config. Binance source pages report modifications22Oct2026 in several cases. Source body archival/hashes are mandatory in implementation, not claimed present here.
+- Deribit: [market data](https://docs.deribit.com/articles/market-data-collection-best-practices), [options](https://docs.deribit.com/articles/options-data-collection-best-practices), [connections](https://docs.deribit.com/articles/connection-management-best-practices)
+- Binance: [connecting](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/Connect), [USDⓈ-M and COIN-M on one stream, shared limits](https://developers.binance.com/docs/derivatives/coin-margined-futures/Important-CM-UM-Integration-Notice)
+- Bybit: [instruments](https://bybit-exchange.github.io/docs/v5/market/instrument), [order books](https://bybit-exchange.github.io/docs/v5/websocket/public/orderbook), [trades](https://bybit-exchange.github.io/docs/v5/websocket/public/trade), [tickers](https://bybit-exchange.github.io/docs/v5/websocket/public/ticker), [liquidations](https://bybit-exchange.github.io/docs/v5/websocket/public/all-liquidation), [limits](https://bybit-exchange.github.io/docs/v5/rate-limit)
 
-- D1 [Deribit full book](https://docs.deribit.com/subscriptions/orderbook/bookinstrument_nameinterval).
-- D2 [Market-data best practices](https://docs.deribit.com/articles/market-data-collection-best-practices).
-- D3 [Spot routing](https://docs.deribit.com/articles/spot-trading-venues).
-- D4 [Connection management](https://docs.deribit.com/articles/connection-management-best-practices).
-- D5 [Options collection, combos and settlement](https://docs.deribit.com/articles/options-data-collection-best-practices).
-- B1 [Official spot streams and local-book algorithm](https://github.com/binance/binance-spot-api-docs/blob/master/web-socket-streams.md).
-- B2 [UM local-book algorithm](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/How-to-manage-a-local-order-book-correctly).
-- B3 [UM/CM integration, identity and shared pool](https://developers.binance.com/docs/derivatives/coin-margined-futures/Important-CM-UM-Integration-Notice).
-- B4 [Futures connect/routing](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/Connect).
-- B5 [Current options public WS catalogue](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-options/api/ws-streams/public).
-- B6 [Current options REST market data](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-options/api/rest-api/market-data).
-- B7 [Current options market WS catalogue](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-options/api/ws-streams/market).
-- B8 [Options general info and units of time](https://developers.binance.com/docs/derivatives/options-trading/general-info).
-- Y1 [Instrument discovery](https://bybit-exchange.github.io/docs/v5/market/instrument).
-- Y2 [Standard/options books](https://bybit-exchange.github.io/docs/v5/websocket/public/orderbook).
-- Y3 [Full WS book](https://bybit-exchange.github.io/docs/v5/websocket/public/full-ob).
-- Y4 [Full REST seed](https://bybit-exchange.github.io/docs/v5/market/full-ob).
-- Y5 [Trades and flags](https://bybit-exchange.github.io/docs/v5/websocket/public/trade).
-- Y6 [Ticker schemas](https://bybit-exchange.github.io/docs/v5/websocket/public/ticker).
-- Y7 [RPI book](https://bybit-exchange.github.io/docs/v5/websocket/public/orderbook-rpi).
-- Y8 [All liquidation](https://bybit-exchange.github.io/docs/v5/websocket/public/all-liquidation).
-- Y9 [Spread book](https://bybit-exchange.github.io/docs/v5/spread/websocket/public/orderbook).
-- Y10 [Spread trades](https://bybit-exchange.github.io/docs/v5/spread/websocket/public/trade).
-- Y11 [Rate limits](https://bybit-exchange.github.io/docs/v5/rate-limit).
-
-Documentation failures: old Binance options `Diff-Book-Depth-Streams` and some futures legacy trade/liquidation URLs redirected to the generic home page, so those responses were not counted as schema evidence. Bybit standard and spread connect URLs were inaccessible through the documentation reader; connection/argument/route gates remain explicit. No failure was reinterpreted as evidence that the product itself is unsupported.
+Checksums and dates of the pages we saved: [October review](source-evidence.json), [Binance streams](binance-selected-source-evidence.json) (with the origin of the test replies), [Bybit streams](bybit-source-evidence.json). The October review also lists the pages behind the feeds that were left out.
