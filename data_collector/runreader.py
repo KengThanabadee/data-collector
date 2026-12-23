@@ -8,6 +8,7 @@ turned into a normal segment first. Damage is an error that names the file.
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 
@@ -17,6 +18,8 @@ from .contracts import Provenance, RawRecord, canonical, digest, strict_json
 from .journal import FRAME, MAGIC, Journal, JournalLimits, _hash_file, _publish_bytes
 from .segments import SegmentLimits, _mkdir, iter_segment_records, seal_segment
 from .writer import MAX_TERMINAL_BYTES, _archive_root, _check_reference, _context, _opened_bytes, _read_json, _reference
+
+RECORD_START = canonical(dict(channel=''))[:-3]  # Every stored record begins with its channel.
 
 
 @dataclass(frozen=True)
@@ -160,9 +163,12 @@ def _nothing(result):
 
 def _without_log(root, result, config):
     """A run whose log never began, or a copy of an ended run without its log."""
-    if result is None:
-        raise ValueError(f'nothing is recorded in {root}: the run is just starting, or it was stopped at its start')
-    if not result.get('segments'):
+    if result is None or not result.get('segments'):
+        # The recorder creates emergency.wal after its log has begun.
+        if (root / 'emergency.wal').exists() or (root / 'archive').exists():
+            raise ValueError(f'missing on the disk: {root}/wal; without this log nothing says which segments the run has')
+        if result is None:
+            raise ValueError(f'nothing was recorded in {root}: the run is just starting, or it was stopped at its start')
         raise ValueError(_nothing(result))
     provenance = Provenance(**result['provenance'])
     _check_origin(root, provenance)
@@ -202,23 +208,26 @@ def _descriptor(session):
 
 def _committed(session, descriptor):
     """The commit references of the finished segments, compared with the log's own closing list."""
+    # A run that is recording can add segments and close its log meanwhile, so the order here matters:
+    # what is found first may not name more than what is read after it.
+    closed = [path for path in (session / 'complete.json', session / 'recovered.json') if path.exists()]
+    found = len(list((session / 'committed').glob('*.json')))
     references = []
-    for ordinal, path in enumerate(sorted((session / 'committed').glob('*.json'))):
-        if path.name != f'{ordinal:08d}.json':
-            raise ValueError(f"missing on the disk: {path.with_name(f'{ordinal:08d}.json')}")
+    while (path := session / 'committed' / f'{len(references):08d}.json').exists():
         with _named(path):
             reference = _read_json(path, 2048)
-            _check_reference(reference, ordinal, descriptor)
+            _check_reference(reference, len(references), descriptor)
         references.append(reference)
-    for path in (session / 'complete.json', session / 'recovered.json'):
-        if path.exists():
-            with _named(path):
-                closing = _read_json(path, MAX_TERMINAL_BYTES)
-                if closing['session_sha256'] != digest(canonical(descriptor)):
-                    raise ValueError('does not match session.json')
-                if closing['segments'] != references:
-                    raise ValueError(f"lists {len(closing['segments'])} segments that differ from the "
-                        f"{len(references)} in {session / 'committed'}")
+    if len(references) < found:
+        raise ValueError(f'missing on the disk: {path}')
+    for path in closed:
+        with _named(path):
+            closing = _read_json(path, MAX_TERMINAL_BYTES)
+            if closing['session_sha256'] != digest(canonical(descriptor)):
+                raise ValueError('does not match session.json')
+            if closing['segments'] != references:
+                raise ValueError(f"lists {len(closing['segments'])} segments that differ from the "
+                    f"{len(references)} in {session / 'committed'}")
     return references
 
 
@@ -233,9 +242,10 @@ def _seal_log(root, session, descriptor):
     owner = os.open(session / 'owner.lock', os.O_RDONLY | os.O_CREAT, 0o600)
     try:
         fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        ordinal = len(_committed(session, descriptor))
-        if not (session / 'complete.json').exists() and (session / f'{ordinal:08d}.wal').exists():
-            _seal(root, session, descriptor, ordinal)
+        if not (session / 'complete.json').exists():
+            ordinal = len(_committed(session, descriptor))
+            if _log_has_begun(session, ordinal):
+                _seal(root, session, descriptor, ordinal)
         return True
     except BlockingIOError:
         if _recorder_lives(root):
@@ -243,6 +253,20 @@ def _seal_log(root, session, descriptor):
         raise ValueError(f'another program is reading {root} right now; try again when it is done') from None
     finally:
         os.close(owner)
+
+
+def _log_has_begun(session, ordinal):
+    """Whether the run has a log after its last finished segment. The recorder notes each new log in opened/."""
+    path, proof = session / f'{ordinal:08d}.wal', session / 'opened' / f'{ordinal:08d}.json'
+    for later in (*session.glob('*.wal'), *(session / 'opened').glob('*.json')):
+        if later.stem > path.stem:
+            raise ValueError(f"missing on the disk: {session / 'committed' / proof.name}")
+    if proof.exists():
+        if not path.exists():
+            raise ValueError(f'missing on the disk: {path}')
+        return True
+    # Without the note, the run can have ended while it created this log.
+    return path.exists() and path.stat().st_size >= len(MAGIC)
 
 
 def _recorder_lives(root):
@@ -260,16 +284,47 @@ def _recorder_lives(root):
 
 def _seal(root, session, descriptor, ordinal):
     """Close one log the way the recorder does. The finished segments stay as they are."""
-    path, identity = session / f'{ordinal:08d}.wal', descriptor['identity']
+    path, identity, context = session / f'{ordinal:08d}.wal', descriptor['identity'], _context(descriptor, ordinal)
+    archive = _archive_root(root / 'archive', descriptor)
     with _named(path), Journal(path, venue=identity['venue'], environment=identity['environment'],
             limits=JournalLimits(**descriptor['journal_limits'])) as journal:
         if not journal.state.records and journal.state.reason is None:
             return
-        journal.recover_tail()
-        segment = seal_segment(journal, _archive_root(root / 'archive', descriptor), _context(descriptor, ordinal),
-            limits=SegmentLimits(**descriptor['segment_limits']))
+        _check_end(path, journal.state)
+        segment = archive / 'segments' / context.context_id
+        if (segment / 'manifest.json').exists():
+            # The segment was finished, and only its commit is missing. Packing it again could give
+            # other bytes, because they depend on the zlib build.
+            if _read(segment / 'manifest.json')['wal'] != journal.freeze(context.context_id):
+                raise ValueError(f'differs from its finished segment {segment}')
+        else:
+            journal.recover_tail()
+            segment = seal_segment(journal, archive, context, limits=SegmentLimits(**descriptor['segment_limits']))
         _mkdir(session / 'committed')
         _publish_bytes(session / 'committed' / f'{ordinal:08d}.json', canonical(_reference(segment, ordinal)))
+
+
+def _check_end(path, state):
+    """Tell a write that was cut off, as a kill leaves it, from a log that was damaged later.
+
+    A kill can only leave the first part of one record at the very end. A record behind it
+    or a complete record with another checksum means damage, and cutting the log there
+    would lose records without a word.
+    """
+    if state.reason is None:
+        return
+    with path.open('rb') as log:
+        log.seek(state.valid_bytes)
+        rest = log.read()
+    damaged = not state.reason.startswith('truncated_')
+    at = rest.find(RECORD_START, FRAME.size)
+    while at >= 0 and not damaged:
+        length, checksum = FRAME.unpack_from(rest, at - FRAME.size)
+        damaged = hashlib.sha256(rest[at:at + length]).digest() == checksum
+        at = rest.find(RECORD_START, at + 1)
+    if damaged:
+        raise ValueError(f'damaged at byte {state.valid_bytes}, after {state.records} intact records '
+            f'({state.reason}); this file was left as it is')
 
 
 def _writer_failure(root):

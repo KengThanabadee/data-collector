@@ -440,6 +440,9 @@ def verify(run,*,export=None):
                 elif kind=='event':
                     topics_seen.add(topic)
                     if state['ack']:state['seen'].add(topic)
+        if not count and run.ended!='recording':
+            how='was killed' if run.error is None else f'failed ({run.error})'
+            raise ValueError(f'nothing was recorded in {root}: the run {how} before its first record was saved')
         actual=dict(frames=frames,bytes=byte_count,metadata_versions=versions,rejected_subscriptions=rejected,
             throttled_subscriptions=throttled,connections=connections,initialized_connections=initialized,socket_events=socket_events)
         if unknown:notes.append(f'{len(unknown)} messages of an unknown kind are kept as they are; the first: {unknown[0]}')
