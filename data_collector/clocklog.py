@@ -1,14 +1,15 @@
 """Fsync clock measurement bytes before publishing their derived assessment.
 
-Serialized owner API over Journal/SessionWriter. Replaying the complete bounded
-log verifies the original measurement envelopes and recomputes every assessment.
-This does not fetch OS/NTP measurements or resume a crashed process identity.
+Serialized owner API over Journal/SessionWriter. Each stored assessment can be
+recomputed from the measurement stored before it; tests do so, and verify-run
+does not. This does not fetch OS/NTP measurements or resume a crashed process
+identity.
 """
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 
-from .clock import ClockAssessment, ClockMonitor, ClockSample
-from .contracts import Provenance, RawRecord, Receipt, StreamKey, canonical, digest, integer, sha256, strict_json, text
+from .clock import ClockMonitor, ClockSample
+from .contracts import Provenance, RawRecord, Receipt, StreamKey, canonical, digest, integer, sha256, text
 
 SOURCE = 'control:clock-source'
 CONTROL = 'control:clock-assessment'
@@ -30,13 +31,6 @@ class ClockPin:
             sha256(self.last_record_id,'clock pin record')
         elif self.head_sha256 is not None or self.last_record_id is not None:
             raise ValueError('empty clock pin cannot claim a head')
-
-
-@dataclass(frozen=True)
-class ClockReplay:
-    assessment: ClockAssessment | None
-    prior_anchors: tuple
-    pin: ClockPin
 
 
 def _policy(value):
@@ -135,50 +129,3 @@ class DurableClock:
         self._monitor,self._assessment = candidate,assessment
         self._pin = ClockPin(self._pin.count+1,digest(record.to_bytes()),record.record_id)
         return assessment
-
-
-def replay_clock(records, *, venue, environment, capture_id, process_session_id, provenance,
-                 policy=None, expected_pin, max_assessments=10000, max_scan_records=200000,
-                 max_scan_bytes=256*1024*1024):
-    """Verify an exact pinned complete log; incomplete/orphan source fails closed.
-
-    records must stream verified immutable raw/WAL prefix in original order.
-    No continuation of the returned historical monitor is exposed.
-    """
-    for name,value in [('max_assessments',max_assessments),('max_scan_records',max_scan_records),
-                       ('max_scan_bytes',max_scan_bytes)]:integer(value,name,1)
-    if not isinstance(expected_pin,ClockPin) or not isinstance(provenance,Provenance):
-        raise ValueError('typed expected clock pin and provenance required')
-    policy = _policy(policy)
-    monitor = ClockMonitor(process_session_id,**policy)
-    pending,assessment = None,None
-    count,scanned,size = 0,0,0
-    pin = ClockPin(0,None,None)
-    for record in records:
-        if not isinstance(record,RawRecord):raise ValueError('verified typed raw required')
-        scanned += 1; size += len(record.to_bytes())
-        if scanned > max_scan_records or size > max_scan_bytes:
-            raise ValueError('clock replay scan bound')
-        local = (record.receipt.capture_id,record.receipt.process_session_id)==(capture_id,process_session_id)
-        if local and record.receipt.connection_id == SOURCE:
-            if pending is not None:raise ValueError('orphan clock measurement')
-            pending = record
-            continue
-        if local and record.receipt.connection_id == CONTROL:
-            if count >= max_assessments:
-                raise ValueError('clock assessment bound')
-            body = strict_json(record.body)
-            if pending is None:raise ValueError('missing clock measurement')
-            sample = ClockSample(**body['sample'])
-            validate_clock_source(pending,sample,(venue,environment),capture_id,process_session_id,provenance,count)
-            result = monitor.sample(sample,ingress_ordinal=body['ingress_ordinal'])
-            expected = _record(sample,result,pending,body['ingress_ordinal'],policy,count,pin.head_sha256)
-            if record.to_bytes() != expected.to_bytes():raise ValueError('clock control replay mismatch')
-            count += 1
-            pin = ClockPin(count,digest(record.to_bytes()),record.record_id)
-            pending,assessment = None,result
-        elif pending is not None:
-            raise ValueError('clock source/control pair was interleaved')
-    if pending is not None or pin != expected_pin:
-        raise ValueError('incomplete clock log or pinned prefix mismatch')
-    return ClockReplay(assessment,monitor.prior_anchors,pin)

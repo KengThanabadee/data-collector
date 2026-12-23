@@ -98,10 +98,6 @@ class ClockMonitor:
         self._last_ordinal = 0
         self._restart = False
 
-    @property
-    def prior_anchors(self):
-        return tuple(self._history)
-
     def _poison(self, reason):
         self._restart = True
         raise ClockRestartRequired(reason)

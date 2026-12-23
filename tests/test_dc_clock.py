@@ -36,7 +36,6 @@ class ClockTests(unittest.TestCase):
         self.assertEqual(fault.reason,'wall_step')
         self.assertEqual(fault.invalidated_epoch,old.clock_epoch)
         self.assertEqual(fault.anchor.boundary,(80,2))
-        self.assertEqual(self.monitor.prior_anchors[0].healthy_samples,0)
         for mono in (90,150):
             result=self.monitor.sample(replace(self.sample(mono),utc_ns=500+mono-80),ingress_ordinal=3)
         self.assertTrue(result.aligned)
@@ -84,7 +83,6 @@ class ClockTests(unittest.TestCase):
         monitor.sample(self.sample(10),ingress_ordinal=0)
         with self.assertRaises(ClockRestartRequired):
             monitor.sample(replace(self.sample(20),utc_ns=9_000_000),ingress_ordinal=1)
-        self.assertEqual(monitor.prior_anchors,())
 
     def test_sample_only_consecutive_stale_epochs_preserve_original_policy(self):
         epochs=[self.monitor.sample(self.sample(mono),ingress_ordinal=0).anchor.clock_epoch
