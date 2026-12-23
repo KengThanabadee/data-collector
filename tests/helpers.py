@@ -35,8 +35,11 @@ DERIBIT_MINUTE_REPLIES = {
 }
 BYBIT_MINUTE_REPLIES = json.loads((FIXTURES / "dc_bybit_minute_rest.json").read_bytes())
 BINANCE_EVENTS = json.loads((FIXTURES / "dc_binance_selected.json").read_text())
-BYBIT_OPTION_TRADE = json.loads((FIXTURES / "dc_bybit_options.json").read_text())[
-    "samples"]["trade"]["body"].encode()
+BYBIT_OPTION_TRADE, BYBIT_OPTION_PONG = (
+    json.loads((FIXTURES / "dc_bybit_options.json").read_text())["samples"][kind]["body"].encode()
+    for kind in ("trade", "pong"))
+# https://bybit-exchange.github.io/docs/v5/ws/connect
+BYBIT_LINEAR_PONG = b'{"success":true,"ret_msg":"pong","conn_id":"linear-test","req_id":"","op":"ping"}'
 # Representative hedge-perp push using the documented all-liquidation schema.
 # https://bybit-exchange.github.io/docs/v5/websocket/public/all-liquidation
 BYBIT_LIQUIDATION = (b'{"topic":"allLiquidation.ETHUSDT", "type":"snapshot", "ts":1739502303204, "data":['
@@ -123,7 +126,7 @@ class BinanceEventSession:
     """Fake Binance public session fed from the recorded selected-stream replies."""
     _retry_connection=False
     def __init__(self):
-        self.calls=[];self.sockets=[];self.reject=False;self.no_book=False;self.before_ack=False
+        self.calls=[];self.sockets=[];self.reject=False;self.no_book=False;self.before_ack=False;self.quiet=False
         self.closed=False;self.status=200;self.body=canonical(BINANCE_EVENTS['metadata'])
     async def __aenter__(self):return self
     async def __aexit__(self,*args):self.closed=True
@@ -137,7 +140,7 @@ class BinanceEventSession:
                 socket.put(dict(id=1,code=-1003,msg='Too many requests'));return
             topics=value['params']
             async def push():
-                for topic in topics:
+                for topic in () if self.quiet else topics:
                     if self.no_book and '@depth' in topic:continue
                     socket.put(BINANCE_EVENTS['samples'][topic].encode())
             if self.before_ack:await push()
@@ -167,7 +170,9 @@ class BybitEventSession:
         async def send(body):
             value = strict_json(body.encode())
             socket.sent.append(value)
-            if url.endswith('/linear'):
+            if value['op'] == 'ping':
+                socket.put(BYBIT_LINEAR_PONG if url.endswith('/linear') else BYBIT_OPTION_PONG)
+            elif url.endswith('/linear'):
                 socket.put(b'{"success":true,"ret_msg":"","conn_id":"linear-test","req_id":"","op":"subscribe"}')
                 if self.linear_control is not None:
                     socket.put(self.linear_control)
