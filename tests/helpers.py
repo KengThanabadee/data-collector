@@ -3,10 +3,12 @@
 Test modules import shared fixtures from here only, never from each other.
 """
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from decimal import Decimal
+import io
 import json
 from pathlib import Path
+import re
 import tempfile
 import threading
 import time
@@ -14,6 +16,8 @@ from unittest.mock import patch
 
 import aiohttp
 
+from data_collector.app import run
+from data_collector.cli import main
 from data_collector.clock import ClockMonitor, ClockSample
 from data_collector.clocklog import CONTROL, SOURCE, ClockPin, _record, validate_clock_source
 from data_collector.contracts import InstrumentKey, Provenance, RawRecord, Receipt, canonical, digest, strict_json
@@ -27,6 +31,8 @@ from data_collector.minute_files import body_fields, utc
 
 FIXTURES = Path(__file__).parent / "fixtures"
 CONFIG = Path(__file__).parents[1] / "config"
+BINANCE = CONFIG / "binance-events.toml"
+BYBIT = CONFIG / "bybit-events.toml"
 
 # Recorded venue replies.
 DERIBIT_MINUTE_REPLIES = {
@@ -102,6 +108,10 @@ def liquidation_push(number, size=0):
     """Synthetic Binance liquidation push, padded to at least `size` bytes to fill segments."""
     return canonical(dict(stream='!forceOrder@arr',
         data=dict(e='forceOrder', E=number, o=dict(s='BTCUSDT', padding='x'*size))))
+
+
+# Two of these pushes fill the smallest raw segment that a config accepts, 1 MiB.
+PUSHES = [liquidation_push(number, 300_000) for number in range(5)]
 
 
 class Socket:
@@ -199,6 +209,77 @@ class AppHarness:
             self.offset+=max(0,deadline-self.observe()[1])
             await asyncio.sleep(0)
         else:await asyncio.Event().wait()
+
+
+class EventCommands(AppHarness):
+    """Mixin for tests through the command line; `capture` meets the fake venue in self.session."""
+    def command(self, *argv):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = main(list(argv))
+        return code, strict_json(output.getvalue().encode())
+
+    @staticmethod
+    def binance_session(pushes):
+        session = BinanceEventSession()
+        session.pushes = pushes
+        return session
+
+    def config(self, shipped, **overrides):
+        """Write a copy of a shipped config whose data root is this test's root."""
+        values = dict(data_root='"data"', duration_seconds='1') | overrides
+        text = shipped.read_text()
+        for name, value in values.items():
+            text, count = re.subn(rf'^{name} = .*$', f'{name} = {value}', text, flags=re.M)
+            self.assertEqual(count, 1, name)
+        config = self.root.parent / shipped.name
+        config.write_text(text)
+        return config
+
+    def capture(self, shipped, **overrides):
+        """Run `capture` on a copy of a shipped config whose data root is this test's root."""
+        code, report = self.capture_command(self.config(shipped, **overrides))
+        self.assertEqual(Path(report['root']).parent.parent, self.root)
+        return code, report
+
+    def capture_command(self, config):
+        self.reads = 0
+        async def local_run(value, **kwargs):
+            # A run that does not end by itself is stopped like Ctrl-C, and its result then shows that.
+            async with asyncio.timeout(20):
+                return await run(value, session_factory=lambda: self.session, observer=self.observe,
+                    clock_read=self.clock_read, clock_wait=self.clock_wait, **kwargs)
+        with patch('data_collector.cli.run', side_effect=local_run):
+            return self.command('capture', '--config', str(config))
+
+
+class EventRuns(AppHarness):
+    async def capture(self):
+        return await run(self.config, session_factory=lambda: self.session, observer=self.observe,
+            clock_read=self.clock_read, clock_wait=self.clock_wait)
+
+    async def capture_until_ready(self):
+        """Start a capture and return its task once every route is initialized."""
+        task = asyncio.create_task(self.capture())
+        async def stop():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self.addAsyncCleanup(stop)
+        await self.until(lambda: task.done() or list(self.root.glob('runs/*/ready.json')))
+        self.assertFalse(task.done(), task)
+        return task
+
+    async def until(self, condition):
+        async with asyncio.timeout(10):
+            while not condition():
+                await asyncio.sleep(.02)
+
+    def records(self, result):
+        return [record for name in result['segments'] for record in iter_segment_records(Path(result['root']) / name)]
+
+    def edit_report(self, result, **changes):
+        path = Path(result['root']) / 'result.json'
+        path.write_bytes(canonical(strict_json(path.read_bytes()) | changes))
 
 
 class LaneHarness:

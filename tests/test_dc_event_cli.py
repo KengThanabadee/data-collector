@@ -1,10 +1,6 @@
 """Operators run the Binance and Bybit event streams through the command line."""
 import base64
-import asyncio
-from contextlib import redirect_stdout
-import io
 from pathlib import Path
-import re
 import signal
 import subprocess
 import sys
@@ -13,19 +9,13 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from data_collector.app import run
-from data_collector.cli import main
 from data_collector.contracts import RawRecord, canonical, strict_json
 from data_collector.segments import iter_segment_records
 from data_collector.writer import recover_session
-from tests.helpers import (CONFIG, BINANCE_EVENTS, BYBIT_LIQUIDATION, BYBIT_OPTION_TRADE, AppHarness,
-    BinanceEventSession, BybitEventSession, liquidation_push, tracking)
+from tests.helpers import (BINANCE, BINANCE_EVENTS, BYBIT, BYBIT_LIQUIDATION, BYBIT_OPTION_TRADE, CONFIG, PUSHES,
+    BinanceEventSession, BybitEventSession, EventCommands, liquidation_push, tracking)
 
 
-BINANCE = CONFIG / 'binance-events.toml'
-BYBIT = CONFIG / 'bybit-events.toml'
-# Two of these pushes fill the smallest raw segment that a config accepts, 1 MiB.
-PUSHES = [liquidation_push(number, 300_000) for number in range(5)]
 LAST_PUSH = liquidation_push(5)
 GIB = 1024 ** 3
 # `capture` on the config named by argv[1], fed by PUSHES until the process is killed.
@@ -38,13 +28,7 @@ case.capture_command(sys.argv[1])
 '''
 
 
-class EventCommandTests(AppHarness, unittest.TestCase):
-    def command(self, *argv):
-        output = io.StringIO()
-        with redirect_stdout(output):
-            code = main(list(argv))
-        return code, strict_json(output.getvalue().encode())
-
+class EventCommandTests(EventCommands, unittest.TestCase):
     def test_config_check_reports_the_binance_event_config_without_network(self):
         code, report = self.command('config-check', '--config', str(BINANCE))
         self.assertEqual(code, 0)
@@ -241,39 +225,6 @@ class EventCommandTests(AppHarness, unittest.TestCase):
         code, captured = self.capture(BINANCE)
         self.assertEqual(code, 0, captured)
         self.assertNotEqual(Path(captured['root']), killed)
-
-    @staticmethod
-    def binance_session(pushes):
-        session = BinanceEventSession()
-        session.pushes = pushes
-        return session
-
-    def config(self, shipped, **overrides):
-        """Write a copy of a shipped config whose data root is this test's root."""
-        values = dict(data_root='"data"', duration_seconds='1') | overrides
-        text = shipped.read_text()
-        for name, value in values.items():
-            text, count = re.subn(rf'^{name} = .*$', f'{name} = {value}', text, flags=re.M)
-            self.assertEqual(count, 1, name)
-        config = self.root.parent / shipped.name
-        config.write_text(text)
-        return config
-
-    def capture(self, shipped, **overrides):
-        """Run `capture` on a copy of a shipped config whose data root is this test's root."""
-        code, report = self.capture_command(self.config(shipped, **overrides))
-        self.assertEqual(Path(report['root']).parent.parent, self.root)
-        return code, report
-
-    def capture_command(self, config):
-        self.reads = 0
-        async def local_run(value, **kwargs):
-            # A run that does not end by itself is stopped like Ctrl-C, and its result then shows that.
-            async with asyncio.timeout(20):
-                return await run(value, session_factory=lambda: self.session, observer=self.observe,
-                    clock_read=self.clock_read, clock_wait=self.clock_wait, **kwargs)
-        with patch('data_collector.cli.run', side_effect=local_run):
-            return self.command('capture', '--config', str(config))
 
     def exported_pushes(self, captured, export):
         """Check the export holds every committed record, and return the pushed venue frames."""
