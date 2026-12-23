@@ -1,223 +1,182 @@
 # Run the Data Collector
 
-The [collection scope](COLLECTION_SCOPE.md) records a [shared minute grid](#shared-minute-grid) and three [continuous event streams](#continuous-event-streams).
+The Data Collector has two live paths. They are separate programs with separate data folders, and you can run them side by side.
 
-## Shared minute grid
+| Path | What it does | Command |
+|---|---|---|
+| [Minute grid](#minute-grid) | asks Deribit, Bybit and Binance for the market state at every UTC minute | `minute-capture` |
+| [Event streams](#event-streams) | keeps a connection open and records each liquidation and option trade as it arrives | `capture` |
 
-Use a fresh data root dedicated to minute capture. A bounded run counts scheduled
-slots, including explicit gaps. Omit `--minutes` to keep the grid running.
+What is recorded and why is in the [collection scope](COLLECTION_SCOPE.md). What each file means is in the [specification](../SPEC.md). What has been tried on live markets is in [PLANS.md](../PLANS.md).
+
+No command starts itself again after it stops, and there is no alarm. Someone has to look.
+
+## Install
+
+Use Python 3.12 from the repository folder. Every feed is public, so no API key is needed.
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.lock
+```
+
+The minute grid also needs the `zstd` command, which compresses each finished day. The event streams need Linux with chrony; see [their section](#what-you-need).
+
+## Minute grid
+
+### Start
+
+Give the grid a new, empty folder of its own. This folder is the *data root*.
 
 ```sh
 .venv/bin/python -m data_collector minute-capture --data-root data/minute-grid --minutes 1
+```
+
+The first minute recorded is the next full UTC minute. `--minutes` stops the grid after that many minutes, gaps included. Leave it out to keep recording.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--request-window` | 20 | seconds after :00 in which requests may be sent and answered |
+| `--rest-only` | off | skip the Deribit WebSocket sampler, which keeps the last ticker of every option and dated future |
+| `--deribit-only` | off | skip Bybit and Binance |
+| `--no-binance` | off | skip Binance |
+| `--bybit-depth-btc`, `--bybit-depth-eth` | 50, 50 | options per coin whose order book is read |
+| `--bybit-expiries` | 2 | nearest expiries those options come from |
+| `--binance-symbols` | packaged list of 100 | comma-separated symbols, such as `BTCUSDT,ETHUSDT` |
+| `--binance-ip-limit`, `--binance-bot-reserve` | 2400, 300 | Binance request budget per minute, and the part left for the trading bot |
+| `--binance-rate` | 25 | Binance requests per second |
+| `--environment` | `production` | `testnet` uses the venues' test servers |
+
+The [packaged Binance list](../data_collector/binance-top-100.json) holds the top 100 USDT perpetuals by 24-hour volume on 8 November 2026. It does not update itself.
+
+The grid uses the computer's clock and does not check it. Keep the clock synchronised, for example with chrony. The grid does not check free disk space either, and it stops with an error when a write fails. Watch the disk yourself.
+
+### Stop and restart
+
+Press Ctrl-C to stop. Start again with the same command and the same data root. The grid then writes every minute that passed as a gap. It never asks a venue for a minute that is over.
+
+### Read a minute
+
+```sh
 .venv/bin/python -m data_collector minute-read --data-root data/minute-grid --slot 2026-11-08T07:21:00Z
 ```
 
-For readback, use the UTC minute of your run. The grid dispatches the profile at
-:00 UTC, with the REST transport pacing individual sends. The first run starts
-at the next boundary. A wakeup one second or more after a boundary records a
-gap. On restart the same root resumes its grid and indexes any elapsed slots
-without reissuing old requests. `--request-window` sets the request deadline in
-seconds after the boundary and defaults to 20.
+The command checks the stored checksums first and then prints the minute. A checksum is a fingerprint of a file: if one byte changes, it no longer matches. You can run this command while the grid is recording.
 
-Each slot has one `index.jsonl` line under `minutes/YYYY/MM/DD/HHMM/`. The
-index lists the expected requests and distinguishes `ok`, `error`, `timeout`
-and `missed`. In version 2 of the index, a slot without a native REST body or
-ticker body is a gap even when requests were attempted. The index still lists
-those request outcomes and identifies unavailable Bybit depth selections.
-Readers preserve version 1 indexes as recorded.
-Readback verifies the index against the response archive, which retains raw
-bytes and local send and receive times. Deribit `usOut` is stored as
-`venue_server_epoch_us` and Bybit `time` as `venue_server_epoch_ms` when
-available. Binance depth `E` and open-interest `time` are stored as
-`venue_event_epoch_ms` when available. Native market timestamps remain in the
-raw body.
+These Python functions read the data that is stored only when it changes. `slot` is the minute as Unix seconds.
 
-The profile uses `public/get_index_price` for the live BTC and ETH DVOL indexes,
-`btcdvol_usdc` and `ethdvol_usdc`.
+| Data | Function |
+|---|---|
+| Deribit instrument list | `read_deribit_metadata(root, version)` in `data_collector.minute_tickers` |
+| Failed Deribit list checks | `read_deribit_metadata_failures(root, slot)` in `data_collector.minute_tickers` |
+| Bybit options chosen for order books | `read_bybit_selection(root, slot, base)` in `data_collector.minute_bybit` |
+| Bybit instruments, risk limits, settlement | `read_bybit_reference(root, name, slot)` in `data_collector.minute_bybit` |
+| Binance instrument list | `read_binance_reference(root, slot)` in `data_collector.minute_binance` |
 
-The CLI enables the Deribit `ticker.<name>.agg2` sampler by default. Add
-`--rest-only` to run just the REST profile. At each cutoff, `minute-read`
-returns the last ticker per BTC/ETH inverse option or dated future in
-`deribit_tickers`. Each entry contains its native frame, venue and local
-receipt timestamps, and connection ID. The snapshot also carries the current
-connection and each instrument's subscription ACK time when available.
-A frame from an earlier connection or one received before its ACK is
-`stale`. An instrument without a frame is `missing`.
+A Bybit `name` is for example `options-BTC`, `risk-ETH` or `settlement-BTC-USDT`. The last two functions take `failed=True` to read a failed check instead.
 
-Discovery runs at startup and once per captured minute. The snapshot names
-the most recent valid metadata version and reports the last discovery
-outcome. Changed replies are kept as native response envelopes under
-`deribit-metadata/`. Failed discovery attempts retain their native bytes and
-available timestamps under `deribit-metadata-failures/`. Use
-`read_deribit_metadata_failures(root, slot)` in `data_collector.minute_tickers`
-to read them by UTC Unix slot. The sampler reconciles new listings on the current
-connection and retires listings at their native expiry, including options
-expiring at 08:00 UTC. `minute-read` returns retirement requests and native outcomes in `deribit_retirements` for the minute in which the requests began.
+### Finished days
 
-The Bybit profile requests BTC and ETH option ticker lists, BTCUSDT and ETHUSDT
-perp tickers, and option depth at 25 levels. Use `--deribit-only` to skip
-Bybit and Binance. Depth defaults to 50 options per base from the two nearest active
-expiries. Adjust the defaults with `--bybit-depth-btc`,
-`--bybit-depth-eth` and `--bybit-expiries`.
-
-The first successful selection in each UTC hour uses the median available
-option ticker index for that base. It ranks strikes by distance to that index
-and breaks ties by expiry then symbol. When a selection is due, its ticker and
-metadata must arrive before depth requests can start. The minute index lists
-the selected symbols for each base with a selection. The hourly evidence under
-`bybit/selection/` records the index, expiries, selected symbols, and source
-checksums.
-
-Hourly reference checks preserve changed option and hedge-perp instruments
-and risk tiers under `bybit/reference/`. Failed checks keep their outcomes and
-available native bytes in `bybit/reference-failures/`. The first successful daily settlement
-read at or after 08:02 UTC keeps each BTC and ETH USDT and USDC reply as returned.
-`read_bybit_selection(root, slot, base)` and
-`read_bybit_reference(root, name, slot)` in `data_collector.minute_bybit`
-read the stored evidence by UTC Unix slot. Pass `failed=True` to read a failed
-reference check.
-
-Binance requests USDⓈ-M depth at 20 levels and current open interest for each
-configured symbol. The packaged [ranked universe](../data_collector/binance-top-100.json)
-preserves the build-time top 100 USDT perpetuals, ranking rule, retrieval time,
-and source checksums. Use `--binance-symbols BTCUSDT,ETHUSDT` to override the
-list or `--no-binance` to skip the profile.
-
-The guard defaults to an IP limit of 2,400 weight per minute and reserves 300
-for the trading bot. At each boundary it sends one weight-1 open-interest
-probe. Further admissions use the highest observed `x-mbx-used-weight-1m`
-value and reserve weight for requests still in flight or without a confirmed
-header. A missing probe header blocks the rest of that minute. The index lists
-guard skips as `missed` and records their reasons under `binance_weight`.
-Use `--binance-ip-limit`, `--binance-bot-reserve`, and `--binance-rate` to
-configure the budget and request pace.
-
-Hourly `exchangeInfo` checks share the same weight guard. Changed native
-responses and failed checks are stored under `binance/reference/` and
-`binance/reference-failures/`. Use
-`read_binance_reference(root, slot, failed=False)` in
-`data_collector.minute_binance` to read them by UTC Unix slot.
-
-### Daily archive and retention
-
-Install the `zstd` command on the capture host. Each committed minute is
-appended and synced to `hourly/YYYY-MM-DD/HH.jsonl` before the grid advances.
-The collector seals closed UTC days in the background when the grid moves to
-the next date. If a bounded run ends on the last slot of a day, use
-`minute-seal` to seal it explicitly. The seal is one
-`daily/YYYY-MM-DD.jsonl.zst` file and a manifest with the compressed and decoded
-SHA-256 checksums, minute range and counts, and hourly checksums.
-The seal includes Deribit retirement outcomes and failed discovery replies that
-arrive after the last journal append. Their checksum is recorded separately so
-the original hourly journals can still be verified byte for byte.
-When recovering an archive published by an older sealer that stopped before
-writing its manifest, the manifest carries those references with their checksum.
+When a UTC day ends, the running grid packs it into one compressed file with a manifest, which is a small file listing sizes and checksums. This is called *sealing* the day. If sealing fails, the grid prints `Could not seal UTC minute day` and keeps recording. It tries again at the next midnight or restart. Check a sealed day at any time:
 
 ```sh
-.venv/bin/python -m data_collector minute-seal --data-root data/minute-grid --day 2026-11-08
 .venv/bin/python -m data_collector minute-verify-day --data-root data/minute-grid --day 2026-11-08
 ```
 
-Sealing keeps the hourly journals and per-minute WAL. To prune, stop the
-writer and run `minute-prune` for a sealed day. Pruning verifies the full
-compressed and decoded archive and checks the local minute files, journals and
-WAL against it before removing those redundant copies. `minute-read` can read
-minutes, Bybit selections and Deribit retirements from the verified seal and
-manifest in a fresh root. The prior two completed UTC days
-require a matching offsite checksum before pruning. Older sealed days are
-eligible after local verification. Reference revisions remain available
-through their dedicated readers.
+Sealing keeps the original minute files, so the disk keeps filling until you delete them. **The next three commands need the recorder stopped.** While it runs, they fail with `collector lock is busy`. The minutes you miss meanwhile become gaps.
 
-```sh
-.venv/bin/python -m data_collector minute-confirm-offsite --data-root data/minute-grid --day 2026-11-08 --sha256 "$OFFSITE_ARCHIVE_SHA256"
-.venv/bin/python -m data_collector minute-prune --data-root data/minute-grid --day 2026-11-08
-```
+1. Seal the day, if the grid has not done it. When the grid starts, it writes the minutes it missed as gaps and seals every finished day by itself, so this command is rarely needed. It fails with `UTC day is still open` until the grid has passed midnight UTC.
 
-Copy both the zstd file and its manifest to the offsite destination. Supply the
-SHA-256 calculated from the copied zstd file. The confirmation records that
-digest against the local manifest.
-The pilot provides the verification and retention commands. An operator
-provides the offsite copy and its digest.
+   ```sh
+   .venv/bin/python -m data_collector minute-seal --data-root data/minute-grid --day 2026-11-08
+   ```
 
-## Continuous event streams
+2. Copy `daily/2026-11-08.jsonl.zst` and `daily/2026-11-08.manifest.json` to another machine. No command does this copy. Compute the SHA-256 checksum of the copied `.zst` file there, and record it here:
 
-Two shipped configs record the event streams. Each runs as its own collector
-process with its own data root.
+   ```sh
+   .venv/bin/python -m data_collector minute-confirm-offsite --data-root data/minute-grid --day 2026-11-08 --sha256 "$OFFSITE_SHA256"
+   ```
 
-| Config | Route | Topics | Default data root |
-|---|---|---|---|
-| `config/binance-events.toml` | `/market/stream` | `!forceOrder@arr` | `data/events/binance` |
-| `config/bybit-events.toml` | `/v5/public/linear` and `/v5/public/option` | `allLiquidation.<symbol>`, `publicTrade.BTC` and `publicTrade.ETH` | `data/events/bybit` |
+3. Delete the original minute files of that day:
 
-### Requirements
+   ```sh
+   .venv/bin/python -m data_collector minute-prune --data-root data/minute-grid --day 2026-11-08
+   ```
 
-Use Python 3.12 and the pinned requirements on Linux with a configured local
-chrony daemon and `chronyc` on PATH. The command only reads chrony; it does not
-install software or change the system clock. Allow about a minute for measured
-clock alignment. `config-check` and `verify-run` also work on macOS.
-Keep at least 5 GiB and 10% free disk space. No API key is required.
+`minute-prune` first reads the whole sealed day back and compares it with the files it will delete. It refuses today and the two days before it unless step 2 is done. For older days it does not ask for an offsite copy, so make one anyway. `minute-read` still works after pruning, because it reads from the sealed file.
 
-### Capture
+## Event streams
 
-Copy a shipped config and set a fresh writable Linux `data_root`. Relative paths
-resolve against the configuration file. In Lima use its Python 3.12 venv and a
-data root inside the VM; the macOS repository mount and `.venv` are not writable
-Linux runtime roots. The command rejects an environment mismatch, an unbound
-nonempty directory and a second owner of the same root.
+Each venue has its own config file, process and data root.
+
+| Config | Records | Default data root |
+|---|---|---|
+| `config/binance-events.toml` | liquidations of all Binance futures symbols | `data/events/binance` |
+| `config/bybit-events.toml` | liquidations of BTCUSDT and ETHUSDT, trades of BTC and ETH options | `data/events/bybit` |
+
+### What you need
+
+- Linux with chrony running and the `chronyc` command on the PATH. Chrony keeps the computer's clock right. The collector asks it how far off the clock is and never changes the clock itself.
+- At least 5 GiB and at least 10% of the disk free. The run stops below either limit.
+- A data root that is empty or already belongs to this path. In a VM, use a folder on the VM's own disk.
+
+`config-check` and `verify-run` also work on macOS.
+
+### Start
+
+Copy a shipped config and set `data_root`. A relative path starts from the config file's folder.
 
 ```sh
 .venv/bin/python -m data_collector config-check --config my-events.toml
 .venv/bin/python -m data_collector capture --config my-events.toml
+```
+
+`capture` first waits until the clock is confirmed, which takes about a minute. It then connects and subscribes. When it ends, it prints a JSON result. `root` in that result is the run folder, called `RUN_ROOT` below.
+
+| Setting | Meaning |
+|---|---|
+| `duration_seconds`, `max_frames`, `max_bytes` | stop after this much time or data; 0 means no limit |
+| `bybit_liquidation_symbols` | Bybit perpetuals whose liquidations are recorded |
+| `bybit_ws_host` | Bybit server. The shipped config uses `stream.bytick.com`, because `stream.bybit.com` could not be reached from Keng's network |
+
+### How a run ends
+
+A run does not last forever, even without a limit in the config. Every start makes a new run, and the time between two runs is not recorded.
+
+| What happened | What you see | Read it with |
+|---|---|---|
+| Ctrl-C, or a limit in the config | `status` is `raw_capture_complete` | `verify-run` |
+| The disk is nearly full, or the venue rejects a subscription | `failed`, and `error` says why | `verify-run` |
+| 127 connection attempts in one run | `failed`, `venue archive ingress stopped` | `verify-run` |
+| One write took over 5 seconds | `failed`, `venue archive ingress stopped` | [recovery](#recover-a-run) |
+| The venue sent a message of an unknown kind | `failed`, `unplanned ...` | [recovery](#recover-a-run) |
+| 10,000 segments, which is about 7 days | `failed`, `archive writer failed` | [recovery](#recover-a-run) |
+| A disk write failed | `failed`, `archive writer failed` | [recovery](#recover-a-run) |
+| Killed: `kill`, out of memory, power cut | no `result.json` | [recovery](#recover-a-run) |
+
+A *segment* is one finished piece of the archive. The run closes one every minute, or sooner when 8 MiB is full.
+
+**Stop a long run yourself before day 7**, with Ctrl-C or with `duration_seconds = 518400` (6 days). It then ends cleanly and `verify-run` can read it.
+
+**A long network outage also ends a run.** Failed attempts count toward the 127, and the wait between attempts grows only to 60 seconds. If every attempt fails at once, a Bybit run gives up after about 50 minutes, because its two connections share the count. A Binance run gives up after about 1 hour 50 minutes. These times come from a simulation, not from a real outage.
+
+### Check a run
+
+Keep the whole run folder. `verify-run` reads every stored message again, compares it with the checksums, and checks the subscriptions against the config.
+
+```sh
 .venv/bin/python -m data_collector verify-run RUN_ROOT
 ```
 
-Both commands that read a config accept only `event_streams = true`. The
-duration starts after every route acknowledges its subscriptions. Zero
-`duration_seconds`, `max_frames` and `max_bytes` mean unbounded. Ctrl-C stops
-ingress, drains admitted writes and prints the archive root.
+- `archive_verified` means the stored data is intact.
+- `feed_plan_initialization_verified` is true only when the run also started and ended cleanly. A failed run can have intact data and still show false here.
+- `topics_seen` lists the feeds that sent something. A quiet feed can be missing from the list without a fault.
 
-All native Binance liquidation rows stay in the raw archive, including rows
-outside the minute-grid symbols and any COIN-M rows from the shared stream. The
-native `st` and `ps` fields are retained. Binance sends at most one liquidation
-per symbol per second. Set `bybit_liquidation_symbols` to the native linear
-symbols of the hedge perps. The default is `BTCUSDT` and `ETHUSDT`. The shipped
-Bybit config uses `stream.bytick.com`, Bybit's alternative public host; without
-`bybit_ws_host` the collector connects to `stream.bybit.com`.
+`verify-run` also reads old runs of the Binance top-20 capture (`dc.binance-selected/1`), which is no longer recorded. It refuses every other old kind of run and names the tag `pre-cleanup-2026-11`. Check out that tag to verify those.
 
-Each run records subscription requests, ACKs, exact inbound messages and
-transport gaps. Receive bursts are bounded by 512 frames, 1 MiB of native bytes
-plus at most one message, or 50 ms. Raw segments target a configurable 8 MiB
-(`raw_segment_bytes`). Connection loss opens a recorded gap, and the route
-reconnects with 1/2/4…60-second backoff and jitter and repeats its subscription.
-The event streams make no REST requests, so no backfill repairs a gap.
+### Recover a run
 
-A rejected subscription or a writer failure stops the run and keeps its durable
-raw prefix; inspect the error before using the data. Each command starts a new
-capture identity, so separate runs do not claim uninterrupted coverage. A writer
-session allows 10,000 segments, about 7 days at one a minute, and a run 128
-connections; reaching either stops the run with its evidence kept.
-
-### Read back
-
-Keep the entire printed root, including its source and config bundles, WAL and
-immutable segments. `verify-run` rereads the native bodies, checks source and
-config hashes and receipt ordering, checks the stored plan and ACKs against the
-raw archive, and reports the observed push topics in `topics_seen`. A quiet topic
-can be subscribed successfully without appearing in that list. A failed prefix
-may pass integrity verification while reporting
-`feed_plan_initialization_verified` as false; that does not pass capture acceptance.
-
-`verify-run` also reads runs of the Binance top-20 profile
-(`dc.binance-selected/1`), which is no longer captured. It refuses every other
-run kind with a message naming the tag `pre-cleanup-2026-11`; verify those from
-a checkout of that tag.
-
-### Recover a killed run
-
-A run ended by SIGKILL, lack of memory or power loss has no `result.json`, so
-`verify-run` cannot read it. Its synced records are safe in the write-ahead log
-under `wal/`. Keep the whole run directory and seal those records into its
-archive:
+Use this when a run has no `result.json` or when `verify-run` fails on it. `verify-run` cannot read such a run afterwards either. The records are safe all the same: each one was first written to a *write-ahead log*, a file that only grows, under `wal/`. This script checks the log and turns what is missing from the archive into normal segments:
 
 ```sh
 .venv/bin/python - RUN_ROOT <<'PY'
@@ -231,21 +190,23 @@ for session in (run / "wal").iterdir():
 PY
 ```
 
-It prints the segment directories; `iter_segment_records` in
-`data_collector.segments` reads each one. Repeating the command is safe.
-`verify-run` still cannot read the run afterwards, and no command does this
-recovery yet. A new `capture` starts a separate run.
+It prints the segment folders. `iter_segment_records(folder)` in `data_collector.segments` reads the records of one folder. You can run the script again without harm. Keep the whole run folder afterwards, and start `capture` again for a new run.
 
 ### Export for other repositories
 
-`python -m data_collector verify-run RUN_ROOT --export FILE` is the interface
-other repositories use to read an event capture. It verifies the run as above
-and writes the raw envelopes losslessly as JSONL to `FILE`, which must not
-already exist. It prints the result JSON on stdout, which includes
-`archive_verified`, and exits nonzero when verification fails.
-trading-bot's `bot.convert` calls it for Deribit option-book captures, which need
-a checkout of the tag `pre-cleanup-2026-11`. The minute grid will need its own
-reader, which trading-bot builds.
+```sh
+.venv/bin/python -m data_collector verify-run RUN_ROOT --export events.jsonl
+```
 
-Observed acceptance runs and their evidence locations are recorded in
-[PLANS.md](../PLANS.md).
+This checks the run and writes its records to a new file, one JSON object per line, with nothing lost. It never overwrites a file. The command exits with an error when the check fails. Other repositories read event captures only through this command.
+
+`bot.convert` in trading-bot uses it for old Deribit order-book captures, which need a checkout of the tag `pre-cleanup-2026-11`. The minute grid has no reader in trading-bot yet.
+
+## The Lima test machine
+
+Live runs so far used the Lima virtual machine `dc-acceptance` (6 CPU, 6 GiB memory, 100 GiB disk) on Keng's Mac.
+
+- The Mac's folders are read-only inside the VM. Make the Python environment and the data root on the VM's own disk.
+- Only chrony may set the VM's clock. Lima's guest agent also tried to, so its right to do so was removed with a systemd drop-in file, `chrony-clock-owner.conf`.
+- Chrony must ask its time servers often enough: `maxpoll 7` (every 128 seconds) in `chrony.conf`. The collector rejects a clock reading older than 300 seconds.
+- Stop the VM after use with `limactl stop dc-acceptance`. Its disk is kept.
