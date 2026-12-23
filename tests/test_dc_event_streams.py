@@ -1,21 +1,34 @@
 """Exercise the shipped Binance and Bybit event routes through capture and raw readback."""
 import asyncio
+from contextlib import redirect_stderr
 from dataclasses import replace
+import io
 import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 import aiohttp
+from aiohttp import web
 
 from data_collector.app import _bind_root, run, verify_run
 from data_collector.binance_capture import _routing_json, event_session
 from data_collector.config import load
-from data_collector.contracts import canonical, strict_json
+from data_collector.contracts import RawRecord, canonical, strict_json
+from data_collector.journal import Journal
 from data_collector.rawrun import RawOwner
 from data_collector.segments import iter_segment_records
+from data_collector.writer import recover_session
 from tests.helpers import (CONFIG, AppHarness, BINANCE_EVENTS, BinanceEventSession, BybitEventSession as BybitSession,
-    BYBIT_LIQUIDATION as LIQUIDATION, BYBIT_LINEAR_PONG, BYBIT_OPTION_PONG, BYBIT_OPTION_TRADE as OPTION_TRADE)
+    BYBIT_LIQUIDATION as LIQUIDATION, BYBIT_LINEAR_PONG, BYBIT_OPTION_PONG, BYBIT_OPTION_TRADE as OPTION_TRADE,
+    liquidation_push)
+
+# Part of the runtime control records on disk. Event captures never change these values.
+CONSTANT_CLOCK_STATUS = dict(checks_submitted=0, cutoff_commands_submitted=0, cutoff_scope=None,
+    cutoff_allocations_submitted=0, gap_requests_submitted=0, cutoff_history_count=0, recovery_ready=True,
+    recovery_submitted=False, recovery_marker_id=None, recovery_next_utc_ns=None, active_cutoff=None,
+    last_closed_record_id=None, snapshot_requests_submitted=0, snapshot_inputs_pending=False,
+    delivery_requests_submitted=0, delivery_reports_durable=0, delivery_handoffs_without_report=0)
 
 
 class EventRuns(AppHarness):
@@ -45,6 +58,49 @@ class EventRuns(AppHarness):
     def edit_report(self, result, **changes):
         path = Path(result['root']) / 'result.json'
         path.write_bytes(canonical(strict_json(path.read_bytes()) | changes))
+
+
+class LoopbackBinance:
+    """The collector's own transport against a local venue; closing its first socket never finishes."""
+    def __init__(self):
+        self.connections = 0
+        self.shutdown, self.dropped = asyncio.Event(), asyncio.Event()
+
+    async def start(self):
+        app = web.Application()
+        app.router.add_get('/', self.venue)
+        self.runner = web.AppRunner(app)
+        await self.runner.setup()
+        await web.TCPSite(self.runner, '127.0.0.1', 0).start()
+
+    async def venue(self, request):
+        self.connections += 1
+        first = self.connections == 1
+        socket = web.WebSocketResponse()
+        await socket.prepare(request)
+        await socket.receive()
+        await socket.send_str(BINANCE_EVENTS['samples']['ack'])
+        if first:
+            await self.shutdown.wait()
+            await socket.send_json(dict(e='serverShutdown'))
+        async for _ in socket:
+            pass
+        if first:
+            self.dropped.set()
+        return socket
+
+    async def __aenter__(self):
+        self.transport = event_session()
+        return self
+
+    async def __aexit__(self, *args):
+        await self.transport.close()
+
+    async def ws_connect(self, url, **kwargs):
+        socket = await self.transport.ws_connect(f'http://127.0.0.1:{self.runner.addresses[0][1]}/', **kwargs)
+        if self.connections == 1:
+            socket.close = asyncio.Event().wait
+        return socket
 
 
 class BinanceEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
@@ -115,6 +171,58 @@ class BinanceEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row['reason'] for row in errors if row['event'] == 'transport_error'], ['OSError', 'OSError'])
         self.assertTrue(verify_run(result['root'])['archive_verified'])
 
+    async def test_forces_a_stuck_socket_closed_and_reconnects(self):
+        """A venue connection whose close never finishes must not hold up the next one."""
+        self.session = LoopbackBinance()
+        await self.session.start()
+        self.addAsyncCleanup(self.session.runner.cleanup)
+        self.config = replace(self.config, duration_seconds=0)
+        with patch('data_collector.binance_budget.Budget.connect', return_value=True):
+            task = await self.capture_until_ready()
+            self.session.shutdown.set()
+            await asyncio.wait_for(self.session.dropped.wait(), 10)
+            await self.until(lambda: self.session.connections == 2)
+        task.cancel()
+        result = await asyncio.wait_for(task, 10)
+        self.assertEqual((result['status'], result['connections']), ('raw_capture_complete', 2), result)
+        self.assertTrue(verify_run(result['root'])['feed_plan_initialization_verified'])
+
+    async def test_a_disk_failure_is_kept_in_the_emergency_journal_and_the_synced_records_come_back(self):
+        self.config = replace(self.config, duration_seconds=0)
+        task = await self.capture_until_ready()
+        unconfirmed = liquidation_push(1)
+        with patch.object(Journal, 'sync', side_effect=OSError('disk full')), redirect_stderr(io.StringIO()) as log:
+            self.session.sockets[0][1].put(unconfirmed)
+            result = await asyncio.wait_for(task, 10)
+        self.assertEqual((result['status'], result['error']), ('failed', 'ValueError: archive writer failed'))
+        self.assertIn('archive_writer_failure', log.getvalue())
+
+        root = Path(result['root'])
+        with Journal(root / 'emergency.wal', venue='binance', environment='production') as journal:
+            record, = [RawRecord.from_bytes(data) for data in journal.encoded_records(allow_unsealed=True)]
+        event = strict_json(record.body)
+        self.assertEqual((event['schema'], event['kind']), ('dc.runtime-control/2', 'writer_unconfirmed'))
+        self.assertEqual(event['payload']['unconfirmed_records'], 1)
+        self.assertEqual(event['payload']['first_failure']['reason'], 'writer_or_control_failure')
+        self.check_clock_status(event['payload']['clock'])
+
+        session, = (root / 'wal').iterdir()
+        recovered = [record.body for path in recover_session(session, root / 'archive')
+                     for record in iter_segment_records(path)]
+        self.assertIn(BINANCE_EVENTS['samples']['!forceOrder@arr'].encode(), recovered)
+
+    async def test_the_final_control_record_keeps_every_recorded_field(self):
+        result = await asyncio.wait_for(self.capture(), 10)
+        stopped = [strict_json(record.body) for record in self.records(result) if record.channel == 'runtime_events']
+        self.assertEqual([event['kind'] for event in stopped], ['capture_stopped'])
+        self.assertEqual((stopped[0]['timing_basis'], stopped[0]['payload']['failures']), ('process_monotonic', 0))
+        self.check_clock_status(stopped[0]['payload']['clock'])
+
+    def check_clock_status(self, status):
+        self.assertEqual(status.pop('submitted'), self.reads)
+        self.assertEqual(status.pop('pin')['count'], self.reads)
+        self.assertEqual(status, CONSTANT_CLOCK_STATUS)
+
     async def test_disk_failure_at_the_end_still_describes_the_durable_records(self):
         save = RawOwner.save
         async def failing(owner, body, channel, kind, **kwargs):
@@ -169,6 +277,22 @@ class BybitEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
         bodies = [record.body for record in self.records(result) if record.kind == 'ws_message']
         self.assertIn(BYBIT_LINEAR_PONG, bodies)
         self.assertIn(BYBIT_OPTION_PONG, bodies)
+        self.assertTrue(verify_run(result['root'])['feed_plan_initialization_verified'])
+
+    async def test_reconnects_a_route_that_goes_silent(self):
+        """A half-open connection delivers nothing, not even an answer to the ping."""
+        self.config = replace(load(CONFIG / 'bybit-events.toml'), data_root=self.root)
+        self.session = BybitSession()
+        with patch('data_collector.binance_capture.IDLE_SECONDS', .3):
+            task = await self.capture_until_ready()
+            await self.until(lambda: len([url for url, _ in self.session.sockets if url.endswith('/linear')]) > 1)
+        await self.until(lambda: all(socket.incoming.empty() for _, socket in self.session.sockets))
+        task.cancel()
+        result = await asyncio.wait_for(task, 10)
+        self.assertEqual(result['status'], 'raw_capture_complete', result)
+        reasons = [(row['route'], row['reason']) for row in (strict_json(record.body) for record in self.records(result)
+                   if record.channel == 'capture_control') if row['event'] == 'transport_error']
+        self.assertIn(('linear', 'TimeoutError'), reasons)
         self.assertTrue(verify_run(result['root'])['feed_plan_initialization_verified'])
 
     async def test_event_connections_name_the_collector(self):

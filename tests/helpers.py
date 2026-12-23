@@ -76,6 +76,12 @@ def tracking(utc,**changes):
     return (','.join(fields)+'\n').encode()
 
 
+def liquidation_push(number, size=0):
+    """Synthetic Binance liquidation push, padded to at least `size` bytes to fill segments."""
+    return canonical(dict(stream='!forceOrder@arr',
+        data=dict(e='forceOrder', E=number, o=dict(s='BTCUSDT', padding='x'*size))))
+
+
 class Socket:
     """Fake websocket that queues pushed frames; its session answers what is sent."""
     def __init__(self):
@@ -88,9 +94,9 @@ class Socket:
 
 
 class BinanceEventSession:
-    """Fake Binance public session that acknowledges and pushes the recorded liquidation."""
+    """Fake Binance public session that acknowledges and pushes the recorded liquidation, then `pushes`."""
     def __init__(self):
-        self.sockets=[];self.reject=False;self.quiet=False
+        self.sockets=[];self.reject=False;self.quiet=False;self.pushes=()
     async def __aenter__(self):return self
     async def __aexit__(self,*args):pass
     async def ws_connect(self,url,**kwargs):
@@ -102,6 +108,7 @@ class BinanceEventSession:
             socket.put(BINANCE_EVENTS['samples']['ack'].encode())
             for topic in () if self.quiet else value['params']:
                 socket.put(BINANCE_EVENTS['samples'][topic].encode())
+            for push in self.pushes:socket.put(push)
         socket.send_str=send
         return socket
 
