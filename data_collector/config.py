@@ -167,7 +167,7 @@ class DiscoveryConfig:
 
 
 def load(path):
-    """Resolve paths relative to TOML, reject v1/unknown fields, perform no writes."""
+    """Resolve paths relative to TOML, reject unknown fields, perform no writes."""
     path = Path(path).expanduser().resolve()
     with path.open("rb") as source:
         encoded = source.read(MAX_CONFIG_BYTES + 1)
@@ -175,7 +175,7 @@ def load(path):
         raise ValueError("configuration exceeds byte bound")
     value = tomllib.loads(encoded.decode("utf-8"))
     if set(value) != {"data_collector"} or not isinstance(value["data_collector"], dict):
-        raise ValueError("only v2 [data_collector] is supported; v1 uses [collector]")
+        raise ValueError("exactly one [data_collector] table required")
     values = value["data_collector"]
     allowed = {field.name for field in fields(DiscoveryConfig)}
     if values.keys() - allowed:

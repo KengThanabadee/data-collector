@@ -12,7 +12,7 @@ from aiohttp import web
 
 from data_collector.cli import main
 from data_collector.minute import capture_minutes, read_minute
-from data_collector.minute_files import body_bytes, dumps
+from data_collector.minute_files import body_bytes, dumps, process_lock
 from data_collector.minute_config import Config
 from tests.helpers import DERIBIT_MINUTE_REPLIES
 
@@ -228,6 +228,18 @@ class DeribitMinuteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body_bytes(records[0]),
                          recorded_body("get_book_summary_by_currency", currency="BTC", kind="future"))
         self.assertEqual(len(self.requests), 2)
+
+    async def test_a_data_root_admits_one_collector_and_one_environment(self):
+        with process_lock(self.config.data_root):
+            with self.assertRaisesRegex(BlockingIOError, "collector lock is busy"):
+                await self.capture(minutes=1)
+        self.assertEqual(self.requests, [])
+        await self.capture(minutes=1)
+        captured = len(self.requests)
+        self.config = replace(self.config, environment="testnet")
+        with self.assertRaisesRegex(ValueError, "another environment"):
+            await self.capture(minutes=1)
+        self.assertEqual(len(self.requests), captured)
 
     async def test_minute_read_command_exports_verified_index_and_responses(self):
         await self.capture(minutes=1)

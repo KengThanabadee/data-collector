@@ -6,7 +6,6 @@ import unittest
 from data_collector.config import DiscoveryConfig, MAX_CONFIG_BYTES, SCHEMA, load
 from data_collector.contracts import strict_json
 from data_collector.bybit_endpoints import public_origins
-from option_collector.config import load as load_v1
 
 
 class DiscoveryConfigTests(unittest.TestCase):
@@ -142,17 +141,11 @@ class DiscoveryConfigTests(unittest.TestCase):
         second = self.read(self.body.replace('"archive"', f'"{archive}"'))
         self.assertEqual(first.to_bytes(), second.to_bytes())
 
-    def test_cross_version_parsers_and_checked_in_example(self):
+    def test_checked_in_example_and_relative_data_root(self):
         repository = Path(__file__).resolve().parents[1]
         example = repository / "config/v2-discovery.toml"
         config = load(example)
         self.assertEqual(config.environment, "testnet")
         self.assertEqual(config.data_root, repository / "data/v2/testnet")
-        with self.assertRaises(ValueError):
-            load_v1(example)
-        for name in ("local.toml", "vps.toml"):
-            self.assertIsNotNone(load_v1(repository / "config" / name))
-            with self.assertRaises(ValueError):
-                load(repository / "config" / name)
         with self.assertRaises(ValueError):
             DiscoveryConfig(Path("relative"), "testnet")

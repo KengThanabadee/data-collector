@@ -12,8 +12,8 @@ from aiohttp import web
 from data_collector.cli import main
 from data_collector.minute import capture_minutes, read_minute, read_ticker_samples
 from data_collector.minute_tickers import Instrument, TickerSampler, read_deribit_metadata, read_deribit_metadata_failures
-from option_collector.common import body_bytes, dumps, read_json, write_json
-from option_collector.config import Config
+from data_collector.minute_config import Config
+from data_collector.minute_files import body_bytes, dumps, read_json, write_json
 from tests.helpers import DERIBIT_MINUTE_REPLIES as REPLIES
 
 
