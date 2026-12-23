@@ -25,7 +25,7 @@ Run these with `.venv/bin/python`:
 - `-m unittest tests.test_dc_snapshots -v`: run a focused suite.
 - `-m unittest tests.test_golden`: check the on-disk formats after each change.
 
-`python -m data_collector` exposes the minute commands (`minute-capture`, `minute-read`, `minute-seal` and others), `config-check`, `discover`, `capture` and `verify-run`; see `docs/v2/RUNNING.md`. `minute-capture`, `discover` and `capture` contact the exchanges.
+`python -m data_collector` exposes the minute commands (`minute-capture`, `minute-read`, `minute-seal` and others) and the event-stream commands `config-check`, `capture` and `verify-run`; see `docs/v2/RUNNING.md`. `minute-capture` and `capture` contact the exchanges.
 
 ## Coding Style & Naming Conventions
 
