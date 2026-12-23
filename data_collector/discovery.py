@@ -10,6 +10,7 @@ import uuid
 
 import aiohttp
 
+from . import USER_AGENT
 from .contracts import InstrumentKey,RawRecord,Receipt,StreamKey,canonical,digest,integer,strict_json
 from .decoders import native_json
 from .lane import ArchiveLane,DurableAck,PENDING_CLOCK_EPOCH
@@ -28,7 +29,8 @@ def discovery_session():
     switch is deliberately disabled and requalification is required on upgrade.
     """
     if aiohttp.__version__!='3.14.5':raise ValueError('qualify discovery transport for installed aiohttp')
-    session=aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(),trust_env=False,raise_for_status=False)
+    session=aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(),trust_env=False,raise_for_status=False,
+        headers={'User-Agent':USER_AGENT})
     session._retry_connection=False
     return session
 

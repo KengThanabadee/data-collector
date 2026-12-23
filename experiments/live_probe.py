@@ -89,7 +89,7 @@ class Client:
             record["reused_connection"] = bool(conn.sock and self.local.uses)
             query = urlencode({key: str(value).lower() if isinstance(value, bool) else value for key, value in params.items()})
             conn.request("GET", "/api/v2/" + method + "?" + query,
-                         headers={"User-Agent": "option-collector-feasibility/0.1", "Accept-Encoding": "identity", "Accept": "application/json"})
+                         headers={"User-Agent": "data-collector-feasibility/0.1", "Accept-Encoding": "identity", "Accept": "application/json"})
             response = conn.getresponse()
             record["http_status"] = response.status
             record["throttled"] = response.status == 429

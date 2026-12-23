@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 import aiohttp
 from yarl import URL
 
+from . import USER_AGENT
 from .minute_files import body_fields, read_json, utc, write_json
 from .minute_schema import validate
 
@@ -135,7 +136,7 @@ class Client:
     async def __aenter__(self):
         self.session = aiohttp.ClientSession(auto_decompress=False, trust_env=False,
             connector=aiohttp.TCPConnector(limit=self.config.workers), cookie_jar=aiohttp.DummyCookieJar(),
-            headers={"Accept-Encoding": "identity", "Accept": "application/json", "User-Agent": "option-collector/0.1"})
+            headers={"Accept-Encoding": "identity", "Accept": "application/json", "User-Agent": USER_AGENT})
         if self.venue == "binance":
             # aiohttp 3.14.5 otherwise retries some GETs without another admission.
             self.session._retry_connection = False

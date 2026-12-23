@@ -72,7 +72,7 @@ def download():
         raw_bytes=0
         digest=hashlib.sha256()
         try:
-            request=urllib.request.Request(url,headers={"User-Agent":"option-collector-research-audit/1.0"})
+            request=urllib.request.Request(url,headers={"User-Agent":"data-collector-research-audit/1.0"})
             with urllib.request.urlopen(request,timeout=60) as response:
                 record["http_status"]=response.status
                 record["content_type"]=response.headers.get("Content-Type")

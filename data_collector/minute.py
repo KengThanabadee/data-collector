@@ -10,6 +10,7 @@ import time
 
 import aiohttp
 
+from . import USER_AGENT
 from .minute_archive import Archive, read_archive, verify_parts
 from .minute_config import context
 from .minute_files import dumps, process_lock, read_json, sha, utc, write_bytes, write_json
@@ -187,7 +188,8 @@ async def _sampler_session(client, config, url, slot, window, wall, clock):
     sampler = TickerSampler(config.data_root, url, config.environment, wall=wall)
     sampler.schedule(slot)
     async with (
-        aiohttp.ClientSession(trust_env=False, cookie_jar=aiohttp.DummyCookieJar()) as socket_session,
+        aiohttp.ClientSession(trust_env=False, cookie_jar=aiohttp.DummyCookieJar(),
+                              headers={"User-Agent": USER_AGENT}) as socket_session,
         asyncio.TaskGroup() as tasks,
     ):
         running = tasks.create_task(sampler.run(socket_session))

@@ -8,11 +8,16 @@ import unittest
 from data_collector.app import run, verify_run
 from data_collector.config import load
 from data_collector.contracts import canonical, strict_json
+from data_collector.discovery import discovery_session
 from data_collector.segments import iter_segment_records
 from tests.helpers import AppHarness, BybitEventSession as BybitSession, BYBIT_LIQUIDATION as LIQUIDATION, BYBIT_OPTION_TRADE as OPTION_TRADE
 
 
 class BybitEventTests(AppHarness, unittest.IsolatedAsyncioTestCase):
+    async def test_event_connections_name_the_collector(self):
+        async with discovery_session() as session:
+            self.assertEqual(session.headers['User-Agent'], 'data-collector/0.2.0')
+
     async def test_shipped_profile_archives_liquidation_and_option_trade_routes(self):
         shipped = load(Path(__file__).parents[1] / 'config/v2-bybit-options.toml')
         self.config = replace(shipped, data_root=self.root, duration_seconds=1)
