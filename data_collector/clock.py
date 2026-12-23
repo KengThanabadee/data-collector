@@ -8,7 +8,30 @@ Receipt UTC values are never adjusted by the measured offset.
 from dataclasses import dataclass, replace
 
 from .contracts import integer, sha256, text
-from .cutoffs import ClockAnchor
+
+
+@dataclass(frozen=True)
+class ClockAnchor:
+    process_session_id: str
+    clock_epoch: str
+    utc_ns: int
+    monotonic_ns: int
+    uncertainty_ns: int
+    healthy_samples: int
+    epoch_started_ns: int = 0
+    epoch_started_ordinal: int = 0
+
+    def __post_init__(self):
+        text(self.process_session_id, "process_session_id")
+        text(self.clock_epoch, "clock_epoch")
+        for name in ("utc_ns", "monotonic_ns", "uncertainty_ns", "healthy_samples", "epoch_started_ns", "epoch_started_ordinal"):
+            integer(getattr(self, name), name)
+        if self.epoch_started_ns > self.monotonic_ns:
+            raise ValueError("clock anchor precedes epoch boundary")
+
+    @property
+    def boundary(self):
+        return self.epoch_started_ns, self.epoch_started_ordinal
 
 
 class ClockRestartRequired(ValueError):

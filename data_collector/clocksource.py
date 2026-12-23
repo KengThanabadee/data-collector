@@ -207,7 +207,7 @@ class ChronyClockSampler:
         except asyncio.CancelledError:
             self._cancelled=True;self.stop();raise
         except Exception:
-            if self.lane.health()['accepting']:self.lane.halt_snapshot_schedule('snapshot_schedule_clock_invalid')
+            if self.lane.health()['accepting']:self.lane.halt_clock()
             raise
         finally:self._terminal=True;self.updated.set()
         if self._cancelled:raise asyncio.CancelledError

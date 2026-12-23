@@ -2,8 +2,7 @@ import dataclasses
 import json
 import unittest
 
-from data_collector.contracts import InstrumentKey, Provenance, RawRecord, Receipt, canonical
-from data_collector.metadata import MetadataHistory, MetadataVersion
+from data_collector.contracts import RawRecord, canonical
 from tests.helpers import key, raw
 
 
@@ -55,52 +54,3 @@ class ContractsTests(unittest.TestCase):
         for fields in (b'{"value":NaN}', b'{"value":1e9999}', b'{"a":1,"a":2}'):
             with self.assertRaises(ValueError):
                 raw(native_fields_json=fields)
-
-    def test_metadata_effective_intervals_and_receipt_pinned_knowledge(self):
-        history = MetadataHistory()
-        r0 = Receipt("capture", "process", "metadata", 0, 100, 100, "epoch")
-        r1 = dataclasses.replace(r0, receive_seq=1, receive_utc_ns=200, monotonic_ns=200)
-        r2 = dataclasses.replace(r0, receive_seq=2, receive_utc_ns=90, monotonic_ns=300, clock_epoch="next")
-        first = MetadataVersion(key(), r0, 100, b'{"tick":"1"}')
-        second = MetadataVersion(key(), r1, 200, b'{"tick":"2"}')
-        revision = MetadataVersion(key(), r2, 100, b'{"tick":"0.5"}', first.version_id)
-        for version in (first, second, revision): history.add(version)
-        at = lambda position, effective: history.known_at(key(), {r0.stream_key:position}, effective_cutoff_ns=effective)
-        self.assertIsNone(at(0, 99))
-        self.assertEqual(at(0, 150), first)
-        self.assertEqual(at(1, 150), first)
-        self.assertEqual(at(2, 150), revision)
-        self.assertEqual(at(2, 250), second)
-        self.assertEqual(history.at_version(first.version_id, {r0.stream_key:2}), first)
-        with self.assertRaises(ValueError): history.at_version(revision.version_id, {r0.stream_key:1})
-        with self.assertRaises(ValueError): history.known_at(key(), 400, effective_cutoff_ns=250)
-        attrs = revision.attributes; attrs["tick"]="invented"
-        self.assertEqual(revision.attributes["tick"], "0.5")
-        self.assertEqual(history.add(revision), revision.version_id)
-        with self.assertRaises(ValueError):
-            history.add(dataclasses.replace(revision, instrument=key(venue="bybit")))
-
-    def test_metadata_tied_utc_future_effective_reuse_and_conflicts(self):
-        history = MetadataHistory()
-        r0 = Receipt("capture", "process", "metadata", 0, 100, 10, "epoch")
-        r1 = dataclasses.replace(r0, receive_seq=1, monotonic_ns=11)
-        first = MetadataVersion(key(), r0, 0, b'{"tick":"1"}')
-        future = MetadataVersion(key(), r1, 1000, b'{"tick":"2"}')
-        history.add(first); history.add(future)
-        self.assertEqual(history.known_at(key(), {r0.stream_key:0}, effective_cutoff_ns=2000), first)
-        self.assertEqual(history.known_at(key(), {r0.stream_key:1}, effective_cutoff_ns=900), first)
-        self.assertEqual(history.known_at(key(), {r0.stream_key:1}, effective_cutoff_ns=1000), future)
-        self.assertIsNone(history.known_at(key(listing_incarnation="reused"), {r0.stream_key:1}, effective_cutoff_ns=2000))
-        with self.assertRaises(ValueError): history.add(dataclasses.replace(future, attributes_json=b'{}'))
-        with self.assertRaises(ValueError): history.add(dataclasses.replace(future, receipt=dataclasses.replace(r1, receive_seq=2), attributes_json=b'{}'))
-
-    def test_missing_effective_time_requires_explicit_pin_instead_of_stale_metadata(self):
-        history = MetadataHistory()
-        receipt = Receipt("capture", "process", "metadata", 0, 100, 10, "epoch")
-        first = MetadataVersion(key(), receipt, 100, b'{"tick":"1"}')
-        later = MetadataVersion(key(), dataclasses.replace(receipt, receive_seq=1), None, b'{"tick":"2"}')
-        history.add(first); history.add(later)
-        self.assertEqual(history.known_at(key(), {receipt.stream_key:0}, effective_cutoff_ns=200), first)
-        with self.assertRaisesRegex(ValueError, "explicit metadata version pin"):
-            history.known_at(key(), {receipt.stream_key:1}, effective_cutoff_ns=200)
-        self.assertEqual(history.at_version(later.version_id, {receipt.stream_key:1}), later)

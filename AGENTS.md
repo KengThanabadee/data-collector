@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-- `data_collector/`: the minute grid (`minute*.py`), raw contracts, journals, immutable segments, native books, cutoff coordination, ledger, replay, and snapshots. Continuous multi-venue capture remains under development.
+- `data_collector/`: the minute grid (`minute*.py`), and the event streams with their raw contracts, bounded queues, journals, immutable segments and clock evidence.
 - `tests/`: synthetic and recorded fixtures with `unittest` suites. `test_golden.py` proves the on-disk formats stay the same.
 - `config/`: example capture configurations.
 - `experiments/`: bounded probes and research scripts. Generated captures belong in ignored `data/` or `experiments/results/`.
@@ -22,7 +22,7 @@ Run these with `.venv/bin/python`:
 
 - `-m pip wheel --no-deps . -w dist`: build a distributable wheel.
 - `-m unittest discover -s tests -v`: run all repository tests.
-- `-m unittest tests.test_dc_snapshots -v`: run a focused suite.
+- `-m unittest tests.test_dc_writer -v`: run a focused suite.
 - `-m unittest tests.test_golden`: check the on-disk formats after each change.
 
 `python -m data_collector` exposes the minute commands (`minute-capture`, `minute-read`, `minute-seal` and others) and the event-stream commands `config-check`, `capture` and `verify-run`; see `docs/v2/RUNNING.md`. `minute-capture` and `capture` contact the exchanges.

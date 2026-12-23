@@ -18,7 +18,6 @@ from data_collector.contracts import InstrumentKey, Provenance, RawRecord, Recei
 from data_collector.journal import Journal, JournalLimits
 from data_collector.lane import ArchiveLane, PENDING_CLOCK_EPOCH
 from data_collector.queues import ByteQueue, QueueLimits
-from data_collector.replay import ReplayLimits
 from data_collector.segments import SegmentLimits, iter_segment_records
 from data_collector.writer import SessionWriter
 from data_collector.minute_files import body_fields, utc
@@ -190,7 +189,7 @@ class LaneHarness:
     def observe(self):
         return self.utc+self.mono[0]-1000,self.mono[0],'epoch'
 
-    def lane(self, *, venue='deribit', queue=None, observe=None, max_connections=4,clock_policy=None,cutoffs=False,snapshot_limits=None):
+    def lane(self, *, venue='deribit', queue=None, observe=None, max_connections=4,clock_policy=None):
         self.counter += 1
         root = self.root/str(self.counter)
         provenance = Provenance('a'*64,'b'*64,'c'*64)
@@ -203,9 +202,7 @@ class LaneHarness:
                             limits=JournalLimits(max_record_bytes=131072))
         q = queue or ByteQueue(QueueLimits(max_bytes=131072,max_items=8,max_item_bytes=32768),now_ns=lambda:self.mono[0])
         lane = ArchiveLane(writer,q,emergency_writer=emergency,observe=observe or self.observe,max_connections=max_connections,
-                           clock_policy=clock_policy,cutoff_scope='capture' if cutoffs else None,
-                           cutoff_ledger_id='ledger' if cutoffs else None,
-                           snapshot_limits=ReplayLimits() if snapshot_limits is None else snapshot_limits)
+                           clock_policy=clock_policy)
         lane.test_task = None
         self.addCleanup(writer.abort); self.addCleanup(emergency.close)
         async def cleanup():

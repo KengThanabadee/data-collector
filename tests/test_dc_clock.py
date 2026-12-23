@@ -2,8 +2,6 @@ from dataclasses import replace
 import unittest
 
 from data_collector.clock import ClockMonitor, ClockRestartRequired, ClockSample
-from data_collector.cutoffs import IngressWriter
-from tests.helpers import raw
 
 
 class ClockTests(unittest.TestCase):
@@ -111,22 +109,6 @@ class ClockTests(unittest.TestCase):
         with self.assertRaises(ClockRestartRequired):
             monitor.sample(replace(self.sample(20),utc_ns=9_000_000),ingress_ordinal=1)
         self.assertEqual(monitor.prior_anchors,())
-
-    def test_measured_anchor_works_with_existing_ingress_barrier(self):
-        class Journal:
-            state=type('State',(),{'positions':{}})()
-            def append(self,record):pass
-        self.monitor.sample(self.sample(10),ingress_ordinal=0)
-        anchor=self.monitor.sample(self.sample(70),ingress_ordinal=0).anchor
-        ingress=IngressWriter(Journal(),'capture','process')
-        record=raw(0)
-        record=replace(record,receipt=replace(record.receipt,receive_utc_ns=1080,monotonic_ns=80,
-                                             clock_epoch=anchor.clock_epoch))
-        ingress.append(record)
-        barrier=ingress.barrier(anchor,1100,now_monotonic_ns=100,healthy_streams=[record.receipt.stream_key])
-        self.assertEqual(barrier['deadline_ns'],100)
-        self.assertEqual(barrier['ordinal'],1)
-        self.assertEqual(barrier['anchor']['healthy_samples'],2)
 
     def check(self,mono,**kwargs):
         return self.monitor.check(utc_ns=kwargs.get('utc',1000+mono),monotonic_ns=mono,
