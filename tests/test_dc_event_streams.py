@@ -9,7 +9,7 @@ from unittest.mock import patch
 import aiohttp
 
 from data_collector.app import _bind_root, run, verify_run
-from data_collector.binance_capture import event_session
+from data_collector.binance_capture import _routing_json, event_session
 from data_collector.config import load
 from data_collector.contracts import canonical, strict_json
 from data_collector.rawrun import RawOwner
@@ -30,11 +30,14 @@ class EventRuns(AppHarness):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         self.addAsyncCleanup(stop)
-        async with asyncio.timeout(10):
-            while not list(self.root.glob('runs/*/ready.json')):
-                self.assertFalse(task.done(), task)
-                await asyncio.sleep(.02)
+        await self.until(lambda: task.done() or list(self.root.glob('runs/*/ready.json')))
+        self.assertFalse(task.done(), task)
         return task
+
+    async def until(self, condition):
+        async with asyncio.timeout(10):
+            while not condition():
+                await asyncio.sleep(.02)
 
     def records(self, result):
         return [record for name in result['segments'] for record in iter_segment_records(Path(result['root']) / name)]
@@ -67,8 +70,9 @@ class BinanceEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
         push = strict_json(BINANCE_EVENTS['samples']['!forceOrder@arr'].encode())
         push['data']['o']['s'] = 'UNCONFIGUREDUSD_PERP'
         push['data']['st'] = 2
-        self.session.sockets[0][1].put(push)
-        await asyncio.sleep(.2)
+        socket = self.session.sockets[0][1]
+        socket.put(push)
+        await self.until(socket.incoming.empty)
         task.cancel()
         result = await asyncio.wait_for(task, 10)
         self.assertEqual(result['status'], 'raw_capture_complete', result)
@@ -95,6 +99,22 @@ class BinanceEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result['connections'], result['initialized_connections'], result['socket_events']), (2, 2, 1))
         self.assertTrue(verify_run(result['root'])['feed_plan_initialization_verified'])
 
+    async def test_failed_connects_are_retried_until_the_network_returns(self):
+        connect, attempts = self.session.ws_connect, []
+        async def unreliable(url, **kwargs):
+            attempts.append(url)
+            if len(attempts) < 3:
+                raise OSError('network unavailable')
+            return await connect(url, **kwargs)
+        self.session.ws_connect = unreliable
+        with patch('data_collector.binance_budget.Budget.connect', return_value=True):
+            result = await asyncio.wait_for(self.capture(), 20)
+        self.assertEqual(result['status'], 'raw_capture_complete', result)
+        self.assertEqual((len(attempts), result['connections']), (3, 1))
+        errors = [strict_json(record.body) for record in self.records(result) if record.channel == 'capture_control']
+        self.assertEqual([row['reason'] for row in errors if row['event'] == 'transport_error'], ['OSError', 'OSError'])
+        self.assertTrue(verify_run(result['root'])['archive_verified'])
+
     async def test_disk_failure_at_the_end_still_describes_the_durable_records(self):
         save = RawOwner.save
         async def failing(owner, body, channel, kind, **kwargs):
@@ -106,6 +126,13 @@ class BinanceEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['status'], 'failed', result)
         self.assertTrue(result['segments'])
         self.assertTrue(verify_run(result['root'])['archive_verified'])
+
+    def test_routing_keeps_number_text_and_rejects_ambiguous_pushes(self):
+        value = _routing_json(b'{"data":{"p":1.234567890123456789}}')
+        self.assertEqual(value['data']['p'], '1.234567890123456789')
+        for body in (b'{"id":1,"id":2}', b'{"x":NaN}', b'[]', b'\xff'):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                _routing_json(body)
 
     def test_a_data_root_has_one_owner_and_one_environment(self):
         owner = _bind_root(self.config)
@@ -133,7 +160,8 @@ class BybitEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
         self.session = BybitSession()
         with patch('data_collector.binance_capture.PING_SECONDS', .1):
             task = await self.capture_until_ready()
-            await asyncio.sleep(1)
+            await self.until(lambda: all(dict(op='ping') in socket.sent and socket.incoming.empty()
+                                         for _, socket in self.session.sockets))
         task.cancel()
         result = await asyncio.wait_for(task, 10)
         self.assertEqual((result['status'], result['stop_reason']), ('raw_capture_complete', 'operator'), result)

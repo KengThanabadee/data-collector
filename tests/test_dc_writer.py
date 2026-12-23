@@ -228,6 +228,14 @@ w.append(raw());w.rotate()
         self.assertFalse((writer.directory/'recovered.json').exists())
         self.assertEqual([r.record_id for r in self.records(segments)], [raw().record_id])
 
+    def test_missing_wal_that_was_opened_but_not_committed_stops_recovery(self):
+        writer = self.writer()
+        writer.append(raw());writer.rotate();writer.append(raw(1));writer.abort()
+        (writer.directory/'00000001.wal').unlink()
+        with self.assertRaisesRegex(ValueError, 'opened WAL dependency missing'):
+            recover_session(writer.directory, self.root/'archive')
+        self.assertFalse((writer.directory/'recovered.json').exists())
+
     def test_graceful_empty_trailing_wal_does_not_change_committed_recovery(self):
         writer = self.writer()
         writer.append(raw())
