@@ -150,60 +150,60 @@ Copy a shipped config and set `data_root`. A relative path starts from the confi
 
 A run does not last forever, even without a limit in the config. Every start makes a new run, and the time between two runs is not recorded.
 
-| What happened | What you see | Read it with |
-|---|---|---|
-| Ctrl-C, or a limit in the config | `status` is `raw_capture_complete` | `verify-run` |
-| The clock is not confirmed within 3 minutes of the start | `failed`, `clock warmup timeout` | nothing was recorded; fix chrony and start again |
-| The venue cannot be reached at the start, for 3 minutes (Bybit) or 10 (Binance) | `failed`, `initialization deadline` | nothing was recorded; start again |
-| The disk is nearly full, or the venue rejects a subscription | `failed`, and `error` says why | `verify-run`. If the disk was too full at the start, nothing was recorded; free some space and start again |
-| 127 connection attempts in one run | `failed`, `venue archive ingress stopped` | `verify-run` |
-| One write took over 5 seconds | `failed`, `venue archive ingress stopped` | [recovery](#recover-a-run) |
-| The venue sent a message of an unknown kind | `failed`, `unplanned ...` | [recovery](#recover-a-run) |
-| 10,000 segments, which is about 7 days | `failed`, `archive writer failed` | [recovery](#recover-a-run) |
-| A disk write failed | `failed`, `archive writer failed` | [recovery](#recover-a-run) |
-| Killed: `kill`, out of memory, power cut | no `result.json` | [recovery](#recover-a-run) |
+One command reads a run after each of these endings: [`verify-run RUN_ROOT`](#check-a-run).
+
+| What happened | What you see |
+|---|---|
+| Ctrl-C, or a limit in the config | `status` is `raw_capture_complete` |
+| The clock is not confirmed within 3 minutes of the start | `failed`, `clock warmup timeout`. No market data was recorded; fix chrony and start again |
+| The venue cannot be reached at the start, for 3 minutes (Bybit) or 10 (Binance) | `failed`, `initialization deadline`. No market data was recorded; start again |
+| The disk is nearly full, or the venue rejects a subscription | `failed`, and `error` says why. If the disk was too full at the start, nothing was recorded; free some space and start again |
+| 127 connection attempts in one run, or one write took over 5 seconds | `failed`, `venue archive ingress stopped` |
+| The venue sent a message of an unknown kind | `failed`, `unplanned ...` |
+| 10,000 segments, which is about 7 days, or a disk write failed | `failed`, `archive writer failed` |
+| Killed: `kill` or out of memory | no result, and no `result.json` in the run folder |
+
+A power cut leaves no `result.json` either. What it does to the end of the log was not tested: `verify-run` may then report damage.
 
 A *segment* is one finished piece of the archive. The run closes one every minute, or sooner when 8 MiB is full.
 
-**Stop a long run yourself before day 7**, with Ctrl-C or with `duration_seconds = 518400` (6 days). It then ends cleanly and `verify-run` can read it. We tried this with a fake connection and 8,800 segments in one minute, not with a real 6-day run.
+**Stop a long run yourself before day 7**, with Ctrl-C or with `duration_seconds = 518400` (6 days). It then ends cleanly, and you choose when the pause before the next run falls. At the limit itself, the last messages find no room and are lost. We tried this with a fake connection and 8,800 segments in one minute, not with a real 6-day run.
 
 **A long network outage also ends a run.** Failed attempts count toward the 127, and the wait between attempts grows only to 60 seconds. If every attempt fails at once, a Bybit run gives up after about 50 minutes, because its two connections share the count. A Binance run gives up after about 1 hour 50 minutes. These times come from a simulation, not from a real outage.
 
 ### Check a run
 
-Keep the whole run folder. `verify-run` reads every stored message again, compares it with the checksums, and checks the subscriptions against the config.
+Keep the whole run folder. `verify-run` reads every stored message again, compares it with the checksums, and checks the subscriptions against the config. It finds out by itself how the run ended.
 
 ```sh
 .venv/bin/python -m data_collector verify-run RUN_ROOT
 ```
 
+| `capture_status` | Meaning | Exit code |
+|---|---|---|
+| `raw_capture_complete` | the run ended cleanly | 0 |
+| `failed` | the run stopped because of a fault; `capture_error` says which | 0 |
+| `killed` | the program ended without writing a result | 0 |
+| `recording` | the run is still going on; only its finished segments were read | 1 |
+
+Exit code 0 means that the run is over and everything it saved is intact. **Look at `capture_status` to see whether the run also ended well.** The exit code is 1, with an `error` and nothing else, when a file is damaged or missing and when the run recorded nothing. The error names the damaged file. `iter_segment_records(folder)` in `data_collector.segments` still reads each segment folder that is intact.
+
 - `archive_verified` means the stored data is intact.
 - `feed_plan_initialization_verified` is true only when the run also started and ended cleanly. A failed run can have intact data and still show false here.
 - `topics_seen` lists the feeds that sent something. A quiet feed can be missing from the list without a fault.
 
+A run that did not end cleanly shows four more fields:
+
+- `capture_error` is the fault that ended a failed run.
+- `last_record_utc` is the time of the last record. The data of a killed run ends there.
+- `intervals` says for each connection when it recorded and when it had a gap. `end_utc` is `null` when no record marks the end, as after a kill. The time from `last_record_utc` until `gap_end` of the next run is then a gap that no record describes.
+- `notes` names what else you should know, for example a last write that the kill cut off. Its bytes are no complete record, and they are kept beside the data.
+
+Each record is first written to a *write-ahead log*, a file that only grows, under `wal/`. After a kill or a failed write, the newest records are only there. `verify-run` then packs them into a normal segment before it reads the run. It does this once, and it needs to write into the run folder for it. A run that is still recording is never written to, and reading it does not disturb it.
+
 To keep a copy on another machine, copy the whole folder of a finished run and run `verify-run` on the copy.
 
 `verify-run` also reads old runs of the Binance top-20 capture (`dc.binance-selected/1`), which is no longer recorded. It refuses every other old kind of run and names the tag `pre-cleanup-2026-11`. Check out that tag to verify those.
-
-### Recover a run
-
-Use this when a run has no `result.json` or when `verify-run` fails on it. `verify-run` cannot read such a run afterwards either. The records are safe all the same: each one was first written to a *write-ahead log*, a file that only grows, under `wal/`. This script checks the log and turns what is missing from the archive into normal segments:
-
-```sh
-.venv/bin/python - RUN_ROOT <<'PY'
-import sys
-from pathlib import Path
-from data_collector.writer import recover_session
-
-run = Path(sys.argv[1])
-for session in (run / "wal").iterdir():
-    print(*recover_session(session, run / "archive"), sep="\n")
-PY
-```
-
-It prints the segment folders. `iter_segment_records(folder)` in `data_collector.segments` reads the records of one folder. You can run the script again without harm. Keep the whole run folder afterwards, and start `capture` again for a new run.
-
-The data of a killed run ends at its last recovered record. No `gap_start` marks that end, and the time until `gap_end` of the next run is a gap that no record describes.
 
 ### Export for other repositories
 
@@ -211,7 +211,7 @@ The data of a killed run ends at its last recovered record. No `gap_start` marks
 .venv/bin/python -m data_collector verify-run RUN_ROOT --export events.jsonl
 ```
 
-This checks the run and writes its records to a new file, one JSON object per line, with nothing lost. It never overwrites a file. The command exits with an error when the check fails. Other repositories read event captures only through this command.
+This checks the run and writes its records to a new file, one JSON object per line, with nothing lost. It works for every run that is over, however it ended. It never overwrites a file, and it leaves no file behind when the check fails. Other repositories read event captures only through this command.
 
 `bot.convert` in trading-bot uses it for old Deribit order-book captures, which need a checkout of the tag `pre-cleanup-2026-11`. The minute grid has no reader in trading-bot yet.
 

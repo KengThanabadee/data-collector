@@ -52,7 +52,7 @@ The one failed request was Bybit's ETH option tickers at 08:05. Bybit answered `
 The repository held two retired designs beside the working collector: the original Deribit program (`option_collector`) and the recorder of every order-book change. Spec [#10](https://github.com/KengThanabadee/data-collector/issues/10) removed both. The last commit before the cleanup has the tag `pre-cleanup-2026-11`.
 
 - **What is recorded and every file format stayed the same.** `tests/test_golden.py` compares new output with archives written by the tagged code.
-- **The program shrank from about 17,400 to 6,000 lines**, and the tests from about 15,000 to 5,200 lines. There are now 209 tests.
+- **The program shrank from about 17,400 to 6,000 lines**, and the tests from about 15,000 to 5,200 lines. That left 209 tests.
 - **Names:** one package `data-collector`, version 0.2.0, and the configs `binance-events.toml` and `bybit-events.toml`.
 - **What the tag is for:** use a checkout of it to [read older archives](#read-an-older-archive), and to read the removed documents and the notes on the old order-book runs. trading-bot's `bot.convert` needs it too.
 
@@ -90,7 +90,7 @@ PYTHON="$PWD/.venv/bin/python"
 
 - Nothing restarts a program, sends an alarm or copies data away.
 - Deleting old minutes needs the recorder stopped, so each deletion costs some minutes.
-- An event run that reaches about 7 days ends as failed and needs the [recovery step](docs/RUNNING.md#recover-a-run). `verify-run` cannot read it.
+- An event run that reaches about 7 days ends as failed. `verify-run` reads it, but its last messages are lost and nothing starts the next run.
 - A network outage of about an hour ends a Bybit run, and about two hours a Binance run, because failed connection attempts use up the limit of 127.
 - The minute grid does not check the free disk space or the clock.
 
