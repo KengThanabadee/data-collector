@@ -174,10 +174,6 @@ class AppTests(AppHarness, unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(BlockingIOError):_bind_root(self.config)
         finally:os.close(owner)
         with self.assertRaises(ValueError):_bind_root(replace(self.config,environment='production'))
-        v1 = Path(self.temp.name)/'v1'
-        v1.mkdir();(v1/'environment.json').write_text('{}')
-        with self.assertRaisesRegex(ValueError,'v1'):
-            _bind_root(replace(self.config,data_root=v1/'nested'))
         other = Path(self.temp.name)/'other'
         other.mkdir();(other/'keep.raw').write_bytes(b'untouched')
         with self.assertRaisesRegex(ValueError,'unbound'):

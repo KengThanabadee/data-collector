@@ -3,18 +3,20 @@ requires = ["setuptools==80.9.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "option-collector"
-version = "0.1.0"
-description = "Public market data archives with legacy Deribit collector compatibility"
+name = "data-collector"
+dynamic = ["version"]
+description = "Recorder of public Deribit, Bybit and Binance market data that has no free history"
 requires-python = ">=3.12,<3.13"
 dependencies = ["aiohttp==3.14.5"]
 
 [project.scripts]
-option-collector = "option_collector.cli:main"
 data-collector = "data_collector.cli:main"
 
+[tool.setuptools.dynamic]
+version = {attr = "data_collector.__version__"}
+
 [tool.setuptools.packages.find]
-include = ["option_collector*", "data_collector*"]
+include = ["data_collector*"]
 
 [tool.setuptools.package-data]
 data_collector = ["binance-top-100.json"]

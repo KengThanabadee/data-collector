@@ -28,7 +28,6 @@ class Config:
     disk_stop: float = .05
     disk_min_bytes: int = 2 * 1024**3
     temporary_reserve_bytes: int = 256 * 1024**2
-    notification_file: str = ""
 
     @property
     def base_url(self):
@@ -61,7 +60,6 @@ class Config:
     def provenance(self):
         value = asdict(self)
         value["data_root"] = str(self.data_root)
-        value.pop("notification_file")
         return value
 
 

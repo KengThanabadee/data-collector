@@ -12,8 +12,8 @@ from aiohttp import web
 from data_collector.cli import main
 from data_collector.minute import capture_minutes, read_minute, read_ticker_samples
 from data_collector.minute_tickers import Instrument, TickerSampler, read_deribit_metadata, read_deribit_metadata_failures
-from option_collector.common import body_bytes, dumps, read_json, write_json
-from option_collector.config import Config
+from data_collector.minute_config import Config
+from data_collector.minute_files import body_bytes, dumps, read_json, write_json
 from tests.helpers import DERIBIT_MINUTE_REPLIES as REPLIES
 
 
@@ -36,6 +36,7 @@ class TickerMinuteTests(unittest.IsolatedAsyncioTestCase):
         self.metadata_reads = 0
         self.metadata_bodies = []
         self.requested = []
+        self.user_agents = set()
         self.retired = []
         self.retirement_reply = "channels"
         self.retirement_body = None
@@ -62,6 +63,7 @@ class TickerMinuteTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(Config, "base_url", property(lambda _: f"http://127.0.0.1:{port}/")))
 
     async def rest(self, request):
+        self.user_agents.add(request.headers["User-Agent"])
         method = request.match_info["method"]
         params = dict(request.query)
         if method == "get_instruments":
@@ -82,6 +84,7 @@ class TickerMinuteTests(unittest.IsolatedAsyncioTestCase):
     async def socket(self, request):
         if self.socket_unavailable:
             return web.Response(status=503)
+        self.user_agents.add(request.headers["User-Agent"])
         ws = web.WebSocketResponse(compress=True)
         await ws.prepare(request)
         self.connections.append(ws)
@@ -151,6 +154,7 @@ class TickerMinuteTests(unittest.IsolatedAsyncioTestCase):
         await self.capture(1)
         index, records = read_minute(self.config.data_root, FIRST_SLOT)
         self.assertEqual(len(records), 11)
+        self.assertEqual(self.user_agents, {"data-collector/0.2.0"})
         self.assertIn("deribit_tickers_sha256", index)
         tickers = read_ticker_samples(self.config.data_root, FIRST_SLOT)
         rows = tickers["samples"]

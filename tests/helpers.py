@@ -55,11 +55,6 @@ def record(archive,key,result,params=None,method="public/get_index_price",ok=Tru
     return archive.append(r)
 
 
-def instrument(currency="BTC"):
-    return dict(instrument_name=currency+"-SYNTHETIC-C",kind="option",settlement_currency=currency,
-                state="open",expiration_timestamp=1900000000000,strike=100000,option_type="call")
-
-
 def key(**changes):
     return InstrumentKey(**(dict(venue="deribit", environment="production", native_product="option",
         native_symbol="BTC-SYNTHETIC-C", listing_incarnation="listing-1") | changes))

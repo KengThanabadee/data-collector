@@ -54,13 +54,11 @@ async def _drain(future):
 
 def _bind_root(config):
     root = config.data_root.resolve()
-    if any((parent/'environment.json').exists() for parent in (root, *root.parents)):
-        raise ValueError('v2 cannot write inside a v1 archive root')
     owner = _lock(root)
     try:
         marker = root/'dc-root.json'
         if not marker.exists() and set(p.name for p in root.iterdir()) != {'owner.lock'}:
-            raise ValueError('nonempty unbound v2 root; choose a separate data_root')
+            raise ValueError('nonempty unbound data root; choose a separate data_root')
         _publish_bytes(marker, canonical(dict(schema='dc.root/2', environment=config.environment)))
     except BaseException:
         os.close(owner)

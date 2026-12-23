@@ -1,6 +1,6 @@
 # Data Collector (DC) — Specification v2
 
-Contract baseline: 23 October 2026; collection scope updated 8 November 2026, Asia/Bangkok. The current 1-minute profile is runnable on the integration branch. [PLANS.md](PLANS.md) records current evidence and the separate production gates. The [reviewed handoff snapshot](docs/v2/HANDOFF_BASELINE.md) is historical. This specification does not deploy a service or change the v1 program.
+Contract baseline: 23 October 2026; collection scope updated 8 November 2026, Asia/Bangkok. The current 1-minute profile is runnable on the integration branch. [PLANS.md](PLANS.md) records current evidence and the separate production gates. The [reviewed handoff snapshot](docs/v2/HANDOFF_BASELINE.md) is historical. This specification does not deploy a service.
 
 ## 1. Outcome and scope
 
@@ -18,21 +18,9 @@ Instrument metadata for all three venues is stored when it changes. Every 100 ms
 
 The feed catalogue is normative for identity, routes and capability. Selection does not assert runtime readiness. Earlier measured 100 ms runs retain their original feed meaning and do not certify the minute profile.
 
-## 2. Compatibility and project name
+## 2. Project name
 
-The desired product name is **Data Collector**, abbreviation **DC**. The checkout and GitHub repository use `data-collector`. Preserve the exact [v1 specification](docs/SPEC_V1.md), SHA256 `ff908b923069d7bd213d1065a073e5d62edf412576946fd22b811d6e0020ec34`. Relative links inside that historical copy are retained as original text; current navigation uses README and this specification.
-
-| Surface today | Planned v2 change and compatibility |
-|---|---|
-| `pyproject.toml`: distribution `option-collector`, package `option_collector` | Add `data_collector` and `data-collector` entry point in implementation; keep `option_collector`, `python -m option_collector` and `option-collector` as v1 compatibility paths. No import rename in this task. |
-| `collect-once`, `delivery`, `backfill-candles`, `status`, `verify`; `read_archive`/`export_archive` | Preserve existing semantics and schema-v1 reader. New commands `capture`, `discover`, `replay`, `snapshot`, `verify-stream`, `backup`, `restore-check`, `coverage` are versioned v2 contracts, not available commands yet. |
-| `config/local.toml`, `config/vps.toml`, `/etc/option-collector/collector.toml` | Read v1 with its existing parser. Separate v2 config version and future `/etc/data-collector/collector.toml`; reject cross-version use clearly. No silent reinterpretation. |
-| `data/production`, `/var/lib/option-collector` | Keep old archives read-only in place. New archive root `/var/lib/data-collector/v2` only when deployed explicitly; version dispatcher opens both. No mass move or recompression. |
-| `/opt/option-collector/current`, service user/group and journald namespace | Remain valid for v1. Plan separate `/opt/data-collector/current`, `data-collector` user, log namespace and state directory; explicit permissions/copy verification before cutover. |
-| `deploy/systemd/option-collector.service` + timer; delivery/monitor units; installer/health config | Retain v1 units. Add `data-collector@<venue>.service` continuous supervisor, backup and monitoring timers. Do not repoint the oneshot timer to streaming. Explicitly disable duplicate owners before cutover. |
-| GitHub/checkout name | Optional later separate migration; verify remotes, links, CI and installer paths then. No repository rename requested as part of this task. |
-
-Do not have v1 and v2 write the same root. Old rolling REST sweeps retain `rolling-sweep` meaning and observation span: they cannot become atomic snapshots by changing a reader label. A migration acceptance test reads an unchanged v1 fixture/export and verifies original hashes and returned values. Compatibility adapter emits `legacy_observation` with native timing and absent streaming coverage marked unknown.
+The product is **Data Collector**, abbreviation **DC**. The distribution and its command are `data-collector`, and the package is `data_collector`. The original Deribit REST program was removed in version 0.2.0. Its code, and the reader for the archives it wrote, are at the tag `pre-cleanup-2026-11`. Keep those archives read-only in place.
 
 ## 3. Universe, instruments and metadata
 
@@ -95,11 +83,11 @@ Local checksum verification detects corruption but does not protect against mach
 
 Upload committed immutable segments, manifests, metadata, gap/correction ledger, cutoff-close records, indexes and anchor dependencies at least every 5min; read back/verify SHA256 before marking a remote commit. Do not rely on multipart ETags as SHA256. Snapshot publication does not wait for remote upload, but backup lag over 15min makes archive protection unhealthy. Target RPO ≤15min of committed data; received volatile tail remains separately bounded by local durability. Target RTO ≤4h for a predeclared ≤10GiB restore slice and ≤1h to resume capture from a new anchor on a replacement host. Whole-archive RTO must be measured/sized separately.
 
-No automatic deletion of raw locally or remotely. The one exception is the 1-minute service's journal and WAL, deleted only after the sealed daily file reads back and matches its manifest, with the last 2 days of journals kept until the offsite copy is confirmed. Storage pressure pauses capture and alerts. Retention cleanup requires a separately approved policy with verified independent copies and replay dependencies protected; age alone cannot delete anchors. Restore to a clean root without the capture disk, verify object hashes, v1 readability where included and canonical replay/snapshot equality. Production gate fails without an actual independent restore test. This spec does not provision storage or purchase anything.
+No automatic deletion of raw locally or remotely. The one exception is the 1-minute service's journal and WAL, deleted only after the sealed daily file reads back and matches its manifest, with the last 2 days of journals kept until the offsite copy is confirmed. Storage pressure pauses capture and alerts. Retention cleanup requires a separately approved policy with verified independent copies and replay dependencies protected; age alone cannot delete anchors. Restore to a clean root without the capture disk, verify object hashes and canonical replay/snapshot equality. Production gate fails without an actual independent restore test. This spec does not provision storage or purchase anything.
 
 ## 9. Acceptance, delivery and readiness
 
-Track implementation in [GitHub issue #1](https://github.com/KengThanabadee/data-collector/issues/1) on the `minute-grid` integration branch. Build the asyncio minute-snapshot service from v1's REST transport and archive. Use the v2 WebSocket capture path for the three selected event streams. The earlier capture profile used the 120-second REST listing deadline, worker partitions and cutoff ledger.
+Track implementation in [GitHub issue #1](https://github.com/KengThanabadee/data-collector/issues/1) on the `minute-grid` integration branch. The minute grid runs on its own REST transport and archive. Use the WebSocket capture path for the three selected event streams. The earlier capture profile used the 120-second REST listing deadline, worker partitions and cutoff ledger.
 
 Acceptance requires one run of at least one hour spanning 08:00 UTC, in Lima `dc-acceptance` until a VPS is chosen. It fails if a minute is neither recorded nor written as a gap, a minute index line omits an expected request, an option listed during the run is not subscribed, or an option expiring at 08:00 UTC is not retired. Record bytes per day, peak RSS and CPU, and Binance weight used. The full scope and acceptance are local in [COLLECTION_SCOPE.md](docs/v2/COLLECTION_SCOPE.md); the 31 October expiry-window gate is historical.
 

@@ -1,3 +1,4 @@
-"""DC v2 primitives. The existing option_collector API remains independent."""
+"""Data Collector: the minute grid and the event streams."""
 
-__version__ = "0.2.0.dev0"
+__version__ = "0.2.0"
+USER_AGENT = "data-collector/" + __version__

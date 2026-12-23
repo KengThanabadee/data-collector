@@ -1,12 +1,9 @@
 import dataclasses
 import json
-from pathlib import Path
-import tempfile
 import unittest
 
 from data_collector.contracts import InstrumentKey, Provenance, RawRecord, Receipt, canonical
 from data_collector.metadata import MetadataHistory, MetadataVersion
-from data_collector.legacy import legacy_observations, read_legacy_archive
 from tests.helpers import key, raw
 
 
@@ -107,27 +104,3 @@ class ContractsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "explicit metadata version pin"):
             history.known_at(key(), {receipt.stream_key:1}, effective_cutoff_ns=200)
         self.assertEqual(history.at_version(later.version_id, {receipt.stream_key:1}), later)
-
-
-class LegacyCompatibilityTests(unittest.TestCase):
-    def test_verified_existing_api_bytes_unchanged_and_no_atomic_snapshot_claim(self):
-        from option_collector.archive import Archive
-        from option_collector.collector import context
-        from option_collector.config import Config
-        from tests.helpers import record
-        with tempfile.TemporaryDirectory() as tmp:
-            archive = Archive(tmp, context(Config(data_root=Path(tmp), require_ntp=False), "BTC", "snapshot"))
-            archive.update_context(required_jobs=["index"], universe=["BTC-SYNTHETIC-"+str(i)+"-C" for i in range(2000)], universe_trusted=False)
-            record(archive, "index", {}, raw=b'{"result":{"index_price":1.234567890123456789}}')
-            archive.finalize()
-            self.assertGreater((archive.destination/"manifest.json").stat().st_size, 65536)
-            with self.assertRaises(ValueError):
-                read_legacy_archive(archive.destination, include_incomplete=True, max_manifest_bytes=65536)
-            before = {p.name: p.read_bytes() for p in archive.destination.iterdir() if p.is_file()}
-            with self.assertRaises(ValueError):
-                read_legacy_archive(archive.destination)
-            rows = list(legacy_observations(archive.destination, include_incomplete=True))
-            self.assertEqual(rows[0]["profile"], "rolling-sweep")
-            self.assertIsNone(rows[0]["shared_asof"])
-            self.assertEqual(rows[0]["streaming_coverage"], "unknown")
-            self.assertEqual(before, {p.name:p.read_bytes() for p in archive.destination.iterdir() if p.is_file()})

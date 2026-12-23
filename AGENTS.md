@@ -2,12 +2,11 @@
 
 ## Project Structure & Module Organization
 
-- `option_collector/`: working v1 Deribit REST collector, CLI, archive reader, and operations.
-- `data_collector/`: v2 raw contracts, journals, immutable segments, native books, cutoff coordination, ledger, replay, and snapshots. Continuous multi-venue capture remains under development.
-- `tests/`: synthetic fixtures and `unittest` suites; v2 tests use `test_dc_*.py`.
-- `config/` and `deploy/`: local/VPS configuration and Linux service templates.
+- `data_collector/`: the minute grid (`minute*.py`), raw contracts, journals, immutable segments, native books, cutoff coordination, ledger, replay, and snapshots. Continuous multi-venue capture remains under development.
+- `tests/`: synthetic and recorded fixtures with `unittest` suites. `test_golden.py` proves the on-disk formats stay the same.
+- `config/`: example capture configurations.
 - `experiments/`: bounded probes and research scripts. Generated captures belong in ignored `data/` or `experiments/results/`.
-- `SPEC.md` and `docs/v2/`: authoritative v2 contracts and acceptance gates. Preserve `docs/SPEC_V1.md` and v1 compatibility.
+- `SPEC.md` and `docs/v2/`: authoritative contracts and acceptance gates.
 - `PLANS.md` records readiness and measured evidence. `docs/agents/` configures the engineering skills. `docs/v2/history/` archives earlier scope and run evidence.
 
 ## Build, Test, and Development Commands
@@ -24,9 +23,9 @@ Run these with `.venv/bin/python`:
 - `-m pip wheel --no-deps . -w dist`: build a distributable wheel.
 - `-m unittest discover -s tests -v`: run all repository tests.
 - `-m unittest tests.test_dc_snapshots -v`: run a focused suite.
-- `-m option_collector status --json`: inspect local collector status.
+- `-m unittest tests.test_golden`: check the on-disk formats after each change.
 
-The v1 `collect-once` command performs a real public-API capture. V2 `python -m data_collector` exposes `config-check`, `discover`, `capture`, and `verify-run`; see `docs/v2/RUNNING.md`.
+`python -m data_collector` exposes the minute commands (`minute-capture`, `minute-read`, `minute-seal` and others), `config-check`, `discover`, `capture` and `verify-run`; see `docs/v2/RUNNING.md`. `minute-capture`, `discover` and `capture` contact the exchanges.
 
 ## Coding Style & Naming Conventions
 
@@ -34,7 +33,7 @@ Use four-space indentation, `snake_case` functions/modules, `PascalCase` classes
 
 ## Testing Guidelines
 
-Name tests `test_*.py` and methods `test_<behavior>`. Use synthetic data, temporary directories, and deterministic clocks; venue-facing code is tested against recorded venue replies. HTTP tests require loopback access; live exchange probes remain separate. Cover changed invariants, failure paths, replay determinism, and v1 compatibility. There is no percentage coverage threshold; production acceptance follows `docs/v2/ACCEPTANCE.md`.
+Name tests `test_*.py` and methods `test_<behavior>`. Use synthetic data, temporary directories, and deterministic clocks; venue-facing code is tested against recorded venue replies. HTTP tests require loopback access; live exchange probes remain separate. Cover changed invariants, failure paths and replay determinism. There is no percentage coverage threshold; production acceptance follows `docs/v2/ACCEPTANCE.md`.
 
 ## Commit & Pull Request Guidelines
 
@@ -75,4 +74,4 @@ Use a single glossary and ADR directory. See [domain docs](docs/agents/domain.md
 
 ## Data & Configuration Safety
 
-Never commit credentials, `.env` files, private healthcheck URLs, or raw archives. Keep v1/v2 data roots separate. Never overwrite immutable evidence, delete raw data to satisfy quotas, or substitute marks for missing quotes. Describe readiness by what was actually run and observed.
+Never commit credentials, `.env` files, private healthcheck URLs, or raw archives. Give the minute grid and each event config its own data root. Never overwrite immutable evidence, delete raw data to satisfy quotas, or substitute marks for missing quotes. Describe readiness by what was actually run and observed.

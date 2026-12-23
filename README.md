@@ -37,7 +37,7 @@ A separate ten-minute run spanning the 08:00 UTC Deribit expiry passed verificat
 
 ## How it works
 
-This describes the v2 WebSocket capture, which carries the event streams. The minute-snapshot service will reuse v1's REST transport and archive.
+This describes the v2 WebSocket capture, which carries the event streams. The minute grid uses its own REST transport and archive.
 
 ```mermaid
 flowchart LR
@@ -103,11 +103,9 @@ and use the printed run directory as `RUN_ROOT`.
 
 | Path | Contents |
 |---|---|
-| `data_collector/` | v2 collector: venue adapters, write-ahead log, segment publisher, discovery, supervision, verification and replay (about 14,000 lines) |
-| `option_collector/` | v1 Deribit REST snapshot collector, kept working for compatibility |
+| `data_collector/` | the minute grid, venue adapters, write-ahead log, segment publisher, discovery, supervision, verification and replay (about 14,000 lines) |
 | `tests/` | `unittest` suites using synthetic fixtures and recorded venue replies (about 13,000 lines) |
 | `config/` | example configs for each venue profile |
-| `deploy/` | systemd units and installer for Linux hosts |
 | `experiments/` | bounded live probes and research notebooks |
 
 ## Documentation
@@ -119,7 +117,7 @@ and use the printed run directory as `RUN_ROOT`.
 - [docs/v2/ACCEPTANCE.md](docs/v2/ACCEPTANCE.md): production acceptance gates
 - [docs/v2/SNAPSHOTS.md](docs/v2/SNAPSHOTS.md): snapshot, replay and validity-correction rules
 - [PLANS.md](PLANS.md): current status and measured evidence. The [history directory](docs/v2/history/) holds earlier scope and run records
-- v1: [docs/SPEC_V1.md](docs/SPEC_V1.md), [docs/OPERATIONS.md](docs/OPERATIONS.md)
+- The original Deribit REST program and the reader for its archives are at the tag `pre-cleanup-2026-11`
 - Research: [docs/RESEARCH_DATA_SUFFICIENCY.md](docs/RESEARCH_DATA_SUFFICIENCY.md), [docs/EXPERIMENT_REPORT.md](docs/EXPERIMENT_REPORT.md)
 
 ## Roadmap
