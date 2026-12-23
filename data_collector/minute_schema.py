@@ -31,10 +31,8 @@ def capture_span(records, expected):
     successes = [r for r in records if r["ok"] and r["logical_request_id"] in expected]
     if not successes:
         return None
-    discovery = [r for r in records if r["logical_request_id"] == "metadata:option"]
-    starts = discovery or records
     return (max(r["response_received_epoch_ms"] for r in successes)
-            - min(r["request_started_epoch_ms"] for r in starts))/1000
+            - min(r["request_started_epoch_ms"] for r in records))/1000
 
 
 def coverage(context, records):
@@ -49,10 +47,7 @@ def coverage(context, records):
     expected = context.get("required_jobs", [])
     missing = sorted(set(expected) - successes.keys())
     status = "complete" if expected and not missing else "partial" if successes else "failed"
-    times = [r for r in records if r["ok"]]
-    span = capture_span(records, expected) if context.get("capture_span_version",1)>=2 else (
-        (max(r["response_received_epoch_ms"] for r in times)-min(r["request_started_epoch_ms"] for r in times))/1000 if times else None)
     return dict(status=status, expected_jobs=expected, selected_success_ids={k: successes[k] for k in expected if k in successes},
                 missing_jobs=missing, attempts=len(records), quality_counts=dict(flags),
                 frozen_universe_sha256=sha(dumps(context.get("universe", []))),
-                capture_span_seconds=span)
+                capture_span_seconds=capture_span(records, expected))
