@@ -1,14 +1,14 @@
 # Data Collector (DC) — status and evidence
 
-V1 follows [SPEC v1](docs/SPEC_V1.md). V2 follows [SPEC.md](SPEC.md). The chunk-by-chunk log up to 28 October 2026 is archived in [docs/v2/history/](docs/v2/history/PLANS_2026-10.md).
+The contracts are in [SPEC.md](SPEC.md). The chunk-by-chunk log up to 28 October 2026 is archived in [docs/v2/history/](docs/v2/history/PLANS_2026-10.md).
 
 ## Current state — 12 November 2026
 
 Keng changed the [collection scope](docs/v2/COLLECTION_SCOPE.md) on 8 November 2026 to one grid fired at :00 UTC every minute across Deribit, Bybit and Binance, plus three event streams. The 100 ms path is superseded. Its [31 October scope](docs/v2/history/COLLECTION_SCOPE_2026-10-31.md) and the [3 November state and steps](docs/v2/history/PLANS_2026-11-08.md), including every measured run, are kept as history.
 
-- V1: Deribit REST snapshot collector with CLI, archive reader and systemd units. One full public-API capture ran locally (BTC 884/884, ETH 766/766). Its REST transport and archive are the base for the minute-snapshot service.
+- The original Deribit REST program was removed on the `cleanup` branch in version 0.2.0. Its code and archive reader are at the tag `pre-cleanup-2026-11`.
 - V2 event capture uses WAL and immutable segments. The shipped profiles subscribe to Binance `!forceOrder@arr` on `/market`, Bybit linear `allLiquidation` for BTCUSDT and ETHUSDT, and Bybit option `publicTrade` for BTC and ETH. A three-minute Lima run verified all subscription ACKs and archived Binance liquidations and Bybit BTC/ETH option trades. The Bybit liquidation channels were quiet during that sample. Evidence is in `~/dc-event-ticket6-20261108T075515Z`.
-- Minute grid: the Deribit REST profile captures and reads back 11 requests per UTC minute through the v1 transport and archive. Recorded-reply tests exercise byte and timestamp fidelity, per-request outcomes, missed slots, clock steps and interrupted-run recovery.
+- Minute grid: the Deribit REST profile captures and reads back 11 requests per UTC minute. Recorded-reply tests exercise byte and timestamp fidelity, per-request outcomes, missed slots, clock steps and interrupted-run recovery.
 - The Deribit `ticker.<name>.agg2` sampler reads back native ticker frames and changed metadata on the same grid. Recorded-reply tests covered subscription ACKs, reconnects, new listings on a healthy connection and retirement at 08:00 UTC.
 - Bybit REST minutes include BTC/ETH option and hedge-perp tickers and configurable depth at 25 levels. Recorded-reply tests cover hourly reselection, changed paginated metadata and risk tiers, daily settlement and per-request outcomes. The depth selection rule remains open for production review.
 - Binance USDⓈ-M REST minutes include depth at 20 levels, open interest, and changed instrument metadata. Recorded-reply tests cover the fixed build-time universe, per-IP weight admission and explicit guard skips. The production symbol universe remains open.
@@ -34,7 +34,7 @@ Notes below this line were written under the superseded 100 ms scope. They are k
 - Reviewed Bybit step-4 integration: exp/bybit-a BTC/ETH option tickers/publicTrade now run from this repo with the shipped config/v2-bybit-options.toml, strict 120-second first-ACK deadline, ACK/first-push coverage through stop and reconnect gaps, and ticker/trades recorded in the run config; 755 tests pass. Live capacity and step 5 await the VPS.
 - Bybit review note: assign() may place a new listing on a reconnecting shard; an outage like the observed 150/70-second ones would then miss the 120-second deadline. Prefer ready shards if this appears on the VPS.
 - Bybit review note: in an unbounded run one late first ACK or one unrecognized message fails the whole capture at stop (raw kept); revisit per-shard failure if continuous VPS runs hit it.
-- Repository renamed to data-collector on 3 November 2026 (GitHub and local folder); the v1 option_collector package, CLI, service and user names stay unchanged for v1 compatibility.
+- Repository renamed to data-collector on 3 November 2026 (GitHub and local folder).
 - Step-4 decision: follow the local scope strictly: an option still active at stop needs ACK and first push even when observed in the last 120 seconds; only archived retirement ends its coverage requirement. Keep long reconnects as explicit gaps, and enforce the first-listing deadline independently.
 
 - Reviewed Binance selected-feed chunk: configured USDⓈ-M books/trades and /market all-symbol liquidations now run raw with append-only metadata, exact recorded-reply fixtures and per-route ACK/first-book verification; the final five-minute run above passed readback, and delivery stops after step 3.

@@ -13,7 +13,7 @@ slots, including explicit gaps. Omit `--minutes` to keep the grid running.
 ```
 
 For readback, use the UTC minute of your run. The grid dispatches the profile at
-:00 UTC, with the v1 REST transport pacing individual sends. The first run starts
+:00 UTC, with the REST transport pacing individual sends. The first run starts
 at the next boundary. A wakeup one second or more after a boundary records a
 gap. On restart the same root resumes its grid and indexes any elapsed slots
 without reissuing old requests. `--request-window` sets the request deadline in
@@ -25,7 +25,7 @@ and `missed`. In version 2 of the index, a slot without a native REST body or
 ticker body is a gap even when requests were attempted. The index still lists
 those request outcomes and identifies unavailable Bybit depth selections.
 Readers preserve version 1 indexes as recorded.
-Readback verifies the index against the v1 response archive, which retains raw
+Readback verifies the index against the response archive, which retains raw
 bytes and local send and receive times. Deribit `usOut` is stored as
 `venue_server_epoch_us` and Bybit `time` as `venue_server_epoch_ms` when
 available. Binance depth `E` and open-interest `time` are stored as
@@ -207,7 +207,7 @@ Copy `config/v2-deribit-options.toml`, explicitly choose production or testnet,
 and set a fresh writable Linux `data_root`. Relative paths resolve against the
 configuration file. In Lima use its Python 3.12 venv and a data root inside the
 VM; the macOS repository mount and `.venv` are not writable Linux runtime roots.
-The command rejects a v1 root, environment mismatch, unbound nonempty directory
+The command rejects an environment mismatch, unbound nonempty directory
 and a second owner of the same root.
 
 ```sh
