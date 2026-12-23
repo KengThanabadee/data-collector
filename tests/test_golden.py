@@ -213,7 +213,7 @@ class GoldenMinuteTests(GoldenFixtureTest):
             self.assertEqual(len(result["records"]), requests)
             self.assertEqual(set(result["index"]["requests"].values()), {"ok"})
 
-    def test_minute_read_returns_the_archived_minutes_and_explains_a_missing_one(self):
+    def test_minute_read_returns_the_archived_minutes_and_refuses_a_missing_or_damaged_one(self):
         root = self.golden_copy("minute")
         code, refused = run_cli(["minute-read", "--data-root", root, "--slot", "2026-11-08T07:21:00Z"])
         self.assertEqual(code, 1)
@@ -221,6 +221,11 @@ class GoldenMinuteTests(GoldenFixtureTest):
         results = self.read(root)
         self.check_minutes("minute", results, 23)
         self.assertEqual({key for result in results.values() for key in result}, {"index", "records"})
+        damaged = self.golden_copy("minute-tickers")
+        with (damaged / "minutes/2026/11/08/2358/deribit-tickers.json.gz").open("ab") as tickers:
+            tickers.write(b"x")
+        self.assertEqual(run_cli(["minute-read", "--data-root", damaged, "--slot", self.SLOTS["2358"]]),
+                         (1, {"error": "minute ticker archive checksum differs"}))
 
     def test_a_confirmed_day_is_pruned_and_the_ticker_minutes_still_read_the_same(self):
         root = self.golden_copy("minute-tickers")

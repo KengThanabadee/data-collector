@@ -105,6 +105,7 @@ class EventCommandTests(AppHarness, unittest.TestCase):
         self.assertEqual(code, 1, captured)
         self.assertEqual(captured['status'], 'failed', captured)
         self.assertEqual(captured['rejected_subscriptions'], 1)
+        self.assertEqual(captured['error'], 'ValueError: bybit subscription rejected')
 
         export = self.root.parent / 'events.jsonl'
         code, verified = self.command('verify-run', captured['root'], '--export', str(export))
