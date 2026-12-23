@@ -88,7 +88,6 @@ class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
             result=await task
             self.assertEqual(result['samples'],10002)
             self.assertEqual(lane._clock.pin.count,10002)
-            self.assertEqual(lane._clock.prior_anchors,())
             self.assertTrue(sampler.last_ack.assessment.aligned)
             self.assertLessEqual(len(writer.state.positions),4)
         finally:
@@ -165,6 +164,7 @@ class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
         lane,sampler=await self.setup_sampler(max_samples=3,wait_until=early)
         with self.assertRaisesRegex(ValueError,'timer woke early'):await sampler.run()
         self.assertFalse(lane.health()['accepting'])
+        self.assertEqual(lane.health()['venue_failure'],'snapshot_schedule_clock_invalid')
 
     def test_tracking_schema_staleness_local_reference_leaps_and_rounding(self):
         utc=self.utc

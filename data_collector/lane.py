@@ -100,7 +100,6 @@ class IngressWriter:
         if r.stream_key not in self.positions and len(self.positions) >= self.max_streams:
             raise ValueError("ingress stream bound")
         if self.last_mono is not None and r.monotonic_ns < self.last_mono:
-            self.poisoned = True
             raise ValueError("monotonic clock regressed; new process epoch required")
         fields = strict_json(record.native_fields_json)
         if "collector_ingress_ordinal" in fields:
