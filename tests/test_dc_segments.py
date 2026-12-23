@@ -2,7 +2,6 @@ from dataclasses import replace
 from pathlib import Path
 import gzip
 import json
-import os
 import signal
 import subprocess
 import sys

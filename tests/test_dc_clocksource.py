@@ -63,7 +63,7 @@ class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
         emergency=Journal(root/'emergency.wal',venue='deribit',environment='production',create=True)
         self.addCleanup(emergency.close)
         lane=ArchiveLane(writer,ByteQueue(),emergency_writer=emergency,observe=self.observe,
-            clock_policy=DEFAULT_POLICY,clock_max_assessments=None,max_connections=4)
+            clock_policy=DEFAULT_POLICY,max_connections=4)
         raw=asyncio.create_task(lane.run())
         baseline=None
         owned_trace=not tracemalloc.is_tracing()

@@ -193,7 +193,7 @@ def validate_event(value,plan):
 async def capture(config,*,session_factory,observer,clock_read=None,clock_wait=None):
     from .app import _bind_root,_drain
     lock=_bind_root(config);root=config.data_root/'runs'/uuid.uuid4().hex
-    owner=RawOwner(root,config,observer,batch_size=512,clock_read=clock_read,clock_wait=clock_wait)
+    owner=RawOwner(root,config,observer,clock_read=clock_read,clock_wait=clock_wait)
     routes=capture_plans(strict_json(config.to_bytes()))
     stopped=asyncio.Event();tasks=[];started=None;failure=None
     initialized=set();topics_seen=set()
