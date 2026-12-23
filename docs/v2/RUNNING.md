@@ -194,8 +194,8 @@ The event streams make no REST requests, so no backfill repairs a gap.
 A rejected subscription or a writer failure stops the run and keeps its durable
 raw prefix; inspect the error before using the data. Each command starts a new
 capture identity, so separate runs do not claim uninterrupted coverage. A writer
-session allows 10,000 segments and a run 128 connections; reaching either stops
-the run with its evidence kept.
+session allows 10,000 segments, about 7 days at one a minute, and a run 128
+connections; reaching either stops the run with its evidence kept.
 
 ### Read back
 
@@ -211,6 +211,30 @@ may pass integrity verification while reporting
 (`dc.binance-selected/1`), which is no longer captured. It refuses every other
 run kind with a message naming the tag `pre-cleanup-2026-11`; verify those from
 a checkout of that tag.
+
+### Recover a killed run
+
+A run ended by SIGKILL, lack of memory or power loss has no `result.json`, so
+`verify-run` cannot read it. Its synced records are safe in the write-ahead log
+under `wal/`. Keep the whole run directory and seal those records into its
+archive:
+
+```sh
+.venv/bin/python - RUN_ROOT <<'PY'
+import sys
+from pathlib import Path
+from data_collector.writer import recover_session
+
+run = Path(sys.argv[1])
+for session in (run / "wal").iterdir():
+    print(*recover_session(session, run / "archive"), sep="\n")
+PY
+```
+
+It prints the segment directories; `iter_segment_records` in
+`data_collector.segments` reads each one. Repeating the command is safe.
+`verify-run` still cannot read the run afterwards, and no command does this
+recovery yet. A new `capture` starts a separate run.
 
 ### Export for other repositories
 
