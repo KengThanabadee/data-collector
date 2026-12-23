@@ -102,8 +102,8 @@ and use the printed run directory as `RUN_ROOT`.
 
 | Path | Contents |
 |---|---|
-| `data_collector/` | the minute grid, event-stream capture, write-ahead log, segment publisher and verification (about 12,000 lines) |
-| `tests/` | `unittest` suites using synthetic fixtures and recorded venue replies (about 8,000 lines) |
+| `data_collector/` | the minute grid, event-stream capture, write-ahead log, segment publisher and verification (about 6,000 lines) |
+| `tests/` | `unittest` suites using synthetic fixtures and recorded venue replies (about 5,000 lines) |
 | `config/` | the Binance and Bybit event-stream configs |
 | `experiments/` | bounded live probes and research notebooks |
 
