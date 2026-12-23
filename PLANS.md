@@ -4,7 +4,7 @@ The contracts are in [SPEC.md](SPEC.md). The chunk-by-chunk log up to 28 October
 
 ## Current state — 12 November 2026
 
-Keng changed the [collection scope](docs/v2/COLLECTION_SCOPE.md) on 8 November 2026 to one grid fired at :00 UTC every minute across Deribit, Bybit and Binance, plus three event streams. The 100 ms path is superseded. Its [31 October scope](docs/v2/history/COLLECTION_SCOPE_2026-10-31.md) and the [3 November state and steps](docs/v2/history/PLANS_2026-11-08.md), including every measured run, are kept as history.
+Keng changed the [collection scope](docs/COLLECTION_SCOPE.md) on 8 November 2026 to one grid fired at :00 UTC every minute across Deribit, Bybit and Binance, plus three event streams. The 100 ms path is superseded. Its [31 October scope](docs/v2/history/COLLECTION_SCOPE_2026-10-31.md) and the [3 November state and steps](docs/v2/history/PLANS_2026-11-08.md), including every measured run, are kept as history.
 
 - The original Deribit REST program was removed on the `cleanup` branch in version 0.2.0. Its code and archive reader are at the tag `pre-cleanup-2026-11`.
 - V2 event capture uses WAL and immutable segments. The shipped profiles subscribe to Binance `!forceOrder@arr` on `/market`, Bybit linear `allLiquidation` for BTCUSDT and ETHUSDT, and Bybit option `publicTrade` for BTC and ETH. A three-minute Lima run verified all subscription ACKs and archived Binance liquidations and Bybit BTC/ETH option trades. The Bybit liquidation channels were quiet during that sample. Evidence is in `~/dc-event-ticket6-20261108T075515Z`.
@@ -22,7 +22,7 @@ Keng changed the [collection scope](docs/v2/COLLECTION_SCOPE.md) on 8 November 2
 
 ## Active work
 
-The minute-collection spec and tickets are in [GitHub issue #1](https://github.com/KengThanabadee/data-collector/issues/1). Use `minute-grid` as the integration branch. The [collection scope](docs/v2/COLLECTION_SCOPE.md) defines capture and acceptance.
+The minute-collection spec and tickets are in [GitHub issue #1](https://github.com/KengThanabadee/data-collector/issues/1). Use `minute-grid` as the integration branch. The [collection scope](docs/COLLECTION_SCOPE.md) defines capture and acceptance.
 
 ## Notes
 
@@ -40,7 +40,7 @@ Notes below this line were written under the superseded 100 ms scope. They are k
 - Reviewed Binance selected-feed chunk: configured USDⓈ-M books/trades and /market all-symbol liquidations now run raw with append-only metadata, exact recorded-reply fixtures and per-route ACK/first-book verification; the final five-minute run above passed readback, and delivery stops after step 3.
 
 - Binance choice: the configured list is explicit and fixed for a run, full UM exchangeInfo is appended every 60 seconds, and quiet trades/liquidations require ACK without a fabricated push. Keep all native all-market liquidation rows, including possible CM st/ps identities, in multiplex raw envelopes; no COIN-M subscription is added.
-- Binance exact source bundle: official SDK revision 13fda514bb2a4358712d849aa3163a0505d96da0 schema/models and official llms-full documentation are archived under experiments/results/binance-selected-sources and dc-acceptance ~/dc-binance-selected-evidence/sources-20261103; hashes, retrieval details and recorded-reply fixture provenance are in docs/v2/binance-selected-source-evidence.json. Empty catalogue replies were not treated as schema evidence.
+- Binance exact source bundle: official SDK revision 13fda514bb2a4358712d849aa3163a0505d96da0 schema/models and official llms-full documentation are archived under experiments/results/binance-selected-sources and dc-acceptance ~/dc-binance-selected-evidence/sources-20261103; hashes, retrieval details and recorded-reply fixture provenance are in docs/binance-selected-source-evidence.json. Empty catalogue replies were not treated as schema evidence.
 
 - Reviewed worker capacity: two stable live partitions with negotiated WebSocket deflate completed 300.429 post-ready seconds in dc-acceptance under caffeinate -i -s; verify-run passed 520,070 records, six universe versions and cross-worker coverage of all 1,630 inverse options. Two connections stayed open, no rejection/throttle or too-slow close, index lag medians 136.502/126.871 ms and peaks 6.949/7.260 s returned to about 100 ms at stop; peak summed RSS 305,152 KiB and CPU 196.93%. Evidence: ~/dc-top20-evidence/20261103T080456Z, raw root ~/dc-top20-data/runs/a3288661fd7144638d8e99f4c592a31c. This meets the development capacity brief, not the later expiry-window acceptance.
 
@@ -48,7 +48,7 @@ Notes below this line were written under the superseded 100 ms scope. They are k
 
 One line per deferred idea or choice made while working.
 
-- Unmerged branch `docs/consolidate` (eb15a8b, worktree `~/Developer/data-collector-docs`, 1 Nov 2026) reorganises docs, moving docs/v2/* into docs/history/v2/. Before merging after this goal, carry over doc edits made on main since then: AGENTS.md, docs/OPERATIONS.md, the docs/v2/RUNNING.md export section, docs/v2/COLLECTION_SCOPE.md and docs/v2/history/data-collector-spec-review.md. Experiment worktrees were removed after step 4; branches exp/bybit-a and exp/bybit-b remain.
+- Unmerged branch `docs/consolidate` (eb15a8b, worktree `~/Developer/data-collector-docs`, 1 Nov 2026) reorganises docs, moving docs/v2/* into docs/history/v2/. Before merging after this goal, carry over doc edits made on main since then: AGENTS.md, docs/OPERATIONS.md, the docs/RUNNING.md export section, docs/COLLECTION_SCOPE.md and docs/v2/history/data-collector-spec-review.md. Experiment worktrees were removed after step 4; branches exp/bybit-a and exp/bybit-b remain.
 
 - Scope correction: Binance all-symbol liquidations are now selected on /market as a throttled stat-arb feature; the earlier not_enabled decision is superseded. Bybit option depth remains not_enabled pending known order sizes, with its lack of an archive recorded under COLLECTION_SCOPE.md Open.
 - Reviewed identity-validation optimization preserves C0 rejection and accepted Unicode; its unprofiled 300.457-second full-universe run passed verify-run for 422,155 WebSocket messages and two versions, but still had one connection-too-slow close and 16.497-second peak index lag (303.716 ms median). Use workers rather than keep tuning the serialized path.
@@ -73,7 +73,7 @@ One line per deferred idea or choice made while working.
 - Rediscovery integration constraints: retain Bybit Delivering tickers until deliveryTime; preserve the earliest lifecycle observation through REST lookup; bind ACKs to exact requested channels, connection and listing incarnation.
 - Revised-scope timing conflict addressed in the live rediscovery path: archive observation/request/ACK/retirement records and check Deribit creation-to-ACK within 120 seconds as a conservative subscription bound; retain request latency separately. Expiry-window acceptance remains pending.
 - Scope documentation chunk: selected feeds, disabled-feed reasons and expiry-window acceptance now agree across SPEC.md, FEEDS.md and this plan; runtime implementation remains pending.
-- Scope alignment: copied the full 31 October decision into docs/v2/COLLECTION_SCOPE.md; historical recipes and measurements remain visible, with dropped feeds disabled rather than erased.
+- Scope alignment: copied the full 31 October decision into docs/COLLECTION_SCOPE.md; historical recipes and measurements remain visible, with dropped feeds disabled rather than erased.
 - Acceptance planning: a non-expiry-window probe is development evidence only; the final run must start by 07:25 UTC and continue past 08:00 UTC across all selected venues.
 
 - Lima dc-acceptance resources: 6 vCPU, 6 GiB RAM and a 100 GiB sparse disk (root filesystem 96 GiB) for measured all-options raw throughput and storage; only this VM is used.

@@ -1,6 +1,6 @@
 # Collection scope
 
-Decided by Keng on 8 November 2026. This file is the contract for the current collection goal. It replaces the 31 October 100 ms scope, which is kept unchanged in [history/COLLECTION_SCOPE_2026-10-31.md](history/COLLECTION_SCOPE_2026-10-31.md). See the [runbook](RUNNING.md#shared-minute-grid) for the minute service and [PLANS.md](../../PLANS.md) for observed readiness.
+Decided by Keng on 8 November 2026. This file is the contract for the current collection goal. It replaces the 31 October 100 ms scope, which is kept unchanged in [history/COLLECTION_SCOPE_2026-10-31.md](history/COLLECTION_SCOPE_2026-10-31.md). See the [runbook](RUNNING.md#shared-minute-grid) for the minute service and [PLANS.md](../PLANS.md) for observed readiness.
 
 ## Principle
 
@@ -99,7 +99,7 @@ Other families dropped earlier (Deribit spot and combos, Binance spot, COIN-M an
 
 ## Sizes
 
-The 10 November Lima run measured 158.2 MB of minute files and hourly journals across 62 slots and 13.4 MB of event archives across about 65 minutes. Scaling each component to 24 hours gives about 4.0 GB/day before daily sealing and cleanup. The retained size after daily zstd sealing remains unmeasured. See [the acceptance result](../../PLANS.md).
+The 10 November Lima run measured 158.2 MB of minute files and hourly journals across 62 slots and 13.4 MB of event archives across about 65 minutes. Scaling each component to 24 hours gives about 4.0 GB/day before daily sealing and cleanup. The retained size after daily zstd sealing remains unmeasured. See [the acceptance result](../PLANS.md).
 
 ## Acceptance
 

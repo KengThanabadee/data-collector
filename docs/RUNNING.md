@@ -78,7 +78,7 @@ read the stored evidence by UTC Unix slot. Pass `failed=True` to read a failed
 reference check.
 
 Binance requests USDⓈ-M depth at 20 levels and current open interest for each
-configured symbol. The packaged [ranked universe](../../data_collector/binance-top-100.json)
+configured symbol. The packaged [ranked universe](../data_collector/binance-top-100.json)
 preserves the build-time top 100 USDT perpetuals, ranking rule, retrieval time,
 and source checksums. Use `--binance-symbols BTCUSDT,ETHUSDT` to override the
 list or `--no-binance` to skip the profile.
@@ -248,4 +248,4 @@ a checkout of the tag `pre-cleanup-2026-11`. The minute grid will need its own
 reader, which trading-bot builds.
 
 Observed acceptance runs and their evidence locations are recorded in
-[PLANS.md](../../PLANS.md).
+[PLANS.md](../PLANS.md).

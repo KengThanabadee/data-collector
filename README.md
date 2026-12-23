@@ -18,7 +18,7 @@ Every minute at :00 UTC:
 
 Continuously, as event streams: Binance all-symbol liquidations, Bybit liquidations for the hedge perps, and Bybit option trades. Instrument metadata for all three venues is stored when it changes, Bybit risk-limit tiers on change, and Bybit option settlement once a day.
 
-The reasons behind each choice, what is downloadable and what was dropped are in [docs/v2/COLLECTION_SCOPE.md](docs/v2/COLLECTION_SCOPE.md). Every feed that was looked at and left out, including the 100 ms streams, is listed with its reason in [docs/v2/FEEDS.md](docs/v2/FEEDS.md).
+The reasons behind each choice, what is downloadable and what was dropped are in [docs/COLLECTION_SCOPE.md](docs/COLLECTION_SCOPE.md). Every feed that was looked at and left out, including the 100 ms streams, is listed with its reason in [docs/FEEDS.md](docs/FEEDS.md).
 
 ## Measured results (100 ms path, historical)
 
@@ -59,7 +59,7 @@ flowchart LR
 Design decisions worth knowing:
 
 - **Exact bytes, never re-encoded.** Each record keeps the original message bytes inside a versioned envelope (`dc.raw/2`) with receive time, monotonic clock, connection ID, sequence number and config hash. Prices stay as the venue's own strings, so nothing is lost to float conversion.
-- **Durable before acknowledged.** A single writer owns a framed write-ahead log and fsyncs before a record counts as captured. A crash leaves the log on disk; [recovery](docs/v2/RUNNING.md#recover-a-killed-run) keeps the damaged tail for inspection and seals the good prefix. The next capture is a new run with its own ID, so no gap is hidden.
+- **Durable before acknowledged.** A single writer owns a framed write-ahead log and fsyncs before a record counts as captured. A crash leaves the log on disk; [recovery](docs/RUNNING.md#recover-a-killed-run) keeps the damaged tail for inspection and seals the good prefix. The next capture is a new run with its own ID, so no gap is hidden.
 - **Gaps are data.** Disconnects, reconnects, rejected subscriptions, clock problems and writer failures become `control` records. `verify-run` accepts a gap as closed only after the subscription ACK of the new connection.
 - **The universe follows listings.** Deribit lists new expiries at 08:00 UTC and adds strikes during the day. Each universe change is stored as a new version; under the 1-minute scope the Deribit sampler subscribes new listings from stored metadata and retires expired options at 08:00 UTC.
 - **Clock honesty.** Receive timestamps are never adjusted. Clock offset and uncertainty are sampled from chrony and recorded beside the data, so later analysis can judge time quality.
@@ -96,7 +96,7 @@ and use the printed run directory as `RUN_ROOT`.
 .venv/bin/python -m data_collector verify-run RUN_ROOT --export out.jsonl
 ```
 
-[docs/v2/RUNNING.md](docs/v2/RUNNING.md) covers the minute grid, the event configs, disk requirements and running in a Lima VM.
+[docs/RUNNING.md](docs/RUNNING.md) covers the minute grid, the event configs, disk requirements and running in a Lima VM.
 
 ## Repository layout
 
@@ -110,10 +110,10 @@ and use the printed run directory as `RUN_ROOT`.
 ## Documentation
 
 - [SPEC.md](SPEC.md): v2 contracts for record formats, ordering, gaps and adapters
-- [docs/v2/COLLECTION_SCOPE.md](docs/v2/COLLECTION_SCOPE.md): what is recorded, at what cadence, and why
-- [docs/v2/FEEDS.md](docs/v2/FEEDS.md): feed catalogue and per-venue limits
-- [docs/v2/RUNNING.md](docs/v2/RUNNING.md): how to run and verify a capture
-- [docs/v2/ACCEPTANCE.md](docs/v2/ACCEPTANCE.md): production acceptance gates
+- [docs/COLLECTION_SCOPE.md](docs/COLLECTION_SCOPE.md): what is recorded, at what cadence, and why
+- [docs/FEEDS.md](docs/FEEDS.md): feed catalogue and per-venue limits
+- [docs/RUNNING.md](docs/RUNNING.md): how to run and verify a capture
+- [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md): production acceptance gates
 - [docs/v2/SNAPSHOTS.md](docs/v2/SNAPSHOTS.md): snapshot, replay and validity-correction rules
 - [PLANS.md](PLANS.md): current status and measured evidence. The [history directory](docs/v2/history/) holds earlier scope and run records
 - The original Deribit REST program and the reader for its archives are at the tag `pre-cleanup-2026-11`

@@ -25,7 +25,7 @@ Run these with `.venv/bin/python`:
 - `-m unittest tests.test_dc_writer -v`: run a focused suite.
 - `-m unittest tests.test_golden`: check the on-disk formats after each change.
 
-`python -m data_collector` exposes the minute commands (`minute-capture`, `minute-read`, `minute-seal` and others) and the event-stream commands `config-check`, `capture` and `verify-run`; see `docs/v2/RUNNING.md`. `minute-capture` and `capture` contact the exchanges.
+`python -m data_collector` exposes the minute commands (`minute-capture`, `minute-read`, `minute-seal` and others) and the event-stream commands `config-check`, `capture` and `verify-run`; see `docs/RUNNING.md`. `minute-capture` and `capture` contact the exchanges.
 
 ## Coding Style & Naming Conventions
 
@@ -33,7 +33,7 @@ Use four-space indentation, `snake_case` functions/modules, `PascalCase` classes
 
 ## Testing Guidelines
 
-Name tests `test_*.py` and methods `test_<behavior>`. Use synthetic data, temporary directories, and deterministic clocks; venue-facing code is tested against recorded venue replies. HTTP tests require loopback access; live exchange probes remain separate. Cover changed invariants, failure paths and replay determinism. There is no percentage coverage threshold; production acceptance follows `docs/v2/ACCEPTANCE.md`.
+Name tests `test_*.py` and methods `test_<behavior>`. Use synthetic data, temporary directories, and deterministic clocks; venue-facing code is tested against recorded venue replies. HTTP tests require loopback access; live exchange probes remain separate. Cover changed invariants, failure paths and replay determinism. There is no percentage coverage threshold; production acceptance follows `docs/ACCEPTANCE.md`.
 
 ## Commit & Pull Request Guidelines
 
@@ -45,7 +45,7 @@ Review for realistic failures that can lose, corrupt or mislabel data or break a
 
 ## Scope & Delivery
 
-- Follow [the collection scope](docs/v2/COLLECTION_SCOPE.md) for the current capture target. Grow it raw-first with explicit gap records. Build derived layers when a concrete research use needs them.
+- Follow [the collection scope](docs/COLLECTION_SCOPE.md) for the current capture target. Grow it raw-first with explicit gap records. Build derived layers when a concrete research use needs them.
 - Make limits configurable, with defaults sized for real use. The collector runs continuously, so duration, frame and byte limits default to unbounded or to values measured from live data.
 - Live runs on the Lima VM `dc-acceptance` (6 CPU, 6 GiB): when the run ends or stalls, check `limactl list` and run `limactl stop dc-acceptance` if it is idle. The disk is kept, and `limactl start` restores it in under a minute.
 - State each limitation once, in the document where it belongs. Write plain sentences with normal spacing, such as `at most 120 seconds` and `16 MiB`.
