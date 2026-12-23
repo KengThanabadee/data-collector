@@ -74,10 +74,6 @@ class InstrumentKey:
         if self.venue not in VENUES:
             raise ValueError("unknown venue")
 
-    @property
-    def key_id(self):
-        return digest(canonical(asdict(self)))
-
 
 @dataclass(frozen=True)
 class StreamKey:

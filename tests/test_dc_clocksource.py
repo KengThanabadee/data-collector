@@ -1,7 +1,6 @@
 import asyncio
 import base64
 import gc
-from decimal import Decimal
 import os
 import sys
 import threading
@@ -10,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from data_collector.clocksource import ChronyClockSampler, read_tracking, tracking_error_ns
-from data_collector.clocklog import DEFAULT_POLICY, SOURCE, replay_clock
+from data_collector.clocklog import DEFAULT_POLICY, SOURCE
 from data_collector.contracts import Provenance
 from data_collector.journal import Journal, JournalLimits
 from data_collector.lane import ArchiveLane
@@ -18,50 +17,32 @@ from data_collector.queues import ByteQueue
 from data_collector.segments import SegmentLimits, iter_segment_records
 from data_collector.writer import SessionWriter
 from data_collector.contracts import strict_json
-from tests import test_dc_lane as base
+from tests.helpers import LaneHarness, replay_clock, tracking
 
 
-def tracking(utc,**changes):
-    fields=['CB00710F','192.0.2.1','3',str(Decimal(utc)/1_000_000_000),'0','0','0','0','0','0','0','0','64.2','Normal']
-    for key,value in changes.items():fields[int(key[1:])]=value
-    return (','.join(fields)+'\n').encode()
-
-
-class ClockSourceTests(unittest.IsolatedAsyncioTestCase):
-    setUp=base.LaneTests.setUp
-    observe=base.LaneTests.observe
-    lane=base.LaneTests.lane
-    start=base.LaneTests.start
-    records=base.LaneTests.records
-    clock_policy=base.LaneTests.clock_policy
-    received=base.LaneTests.received
-    record=base.LaneTests.record
-
+class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
     async def wait(self,deadline):self.mono[0]=deadline
     async def read(self,*args):return 0,tracking(self.observe()[0]),b''
     async def setup_sampler(self,**kwargs):
-        lane,_=self.lane(clock_policy=self.clock_policy());self.start(lane)
+        lane,_=self.lane();self.start(lane)
         sampler=ChronyClockSampler(lane,read=kwargs.pop('read',self.read),wait_until=kwargs.pop('wait_until',self.wait),**kwargs)
         self.addCleanup(sampler.stop)
         return lane,sampler
     async def finish(self,lane):
         lane.stop();await asyncio.wait_for(lane.test_task,5)
-    def replay(self,lane):
-        return replay_clock(self.records(lane),venue='deribit',environment='production',capture_id='capture',
-            process_session_id='process',provenance=lane.provenance,policy=self.clock_policy(),expected_pin=lane._clock.pin)
 
     async def test_recurring_sources_replay_two_spaced_healthy_observations(self):
         lane,sampler=await self.setup_sampler(max_samples=3)
         result=await sampler.run();self.assertEqual(result['samples'],3)
         self.assertTrue(sampler.last_ack.assessment.aligned)
-        await self.finish(lane);replay=self.replay(lane)
-        self.assertEqual(replay.assessment,sampler.last_ack.assessment)
+        await self.finish(lane);assessment=self.clock_replay(lane)
+        self.assertEqual(assessment,sampler.last_ack.assessment)
         sources=[r for r in self.records(lane) if r.receipt.connection_id==SOURCE]
         self.assertEqual(len(sources),3)
         for source in sources:
             evidence=strict_json(source.body);self.assertTrue(evidence['output_complete'])
             self.assertEqual(base64.b64decode(evidence['stdout_base64']),tracking(source.receipt.receive_utc_ns))
-        self.assertEqual(replay.assessment.anchor.healthy_samples,2)
+        self.assertEqual(assessment.anchor.healthy_samples,2)
         with self.assertRaisesRegex(ValueError,'once'):await sampler.run()
 
     async def test_unbounded_sampling_exceeds_old_cap_with_bounded_memory(self):
@@ -79,7 +60,7 @@ class ClockSourceTests(unittest.IsolatedAsyncioTestCase):
         emergency=Journal(root/'emergency.wal',venue='deribit',environment='production',create=True)
         self.addCleanup(emergency.close)
         lane=ArchiveLane(writer,ByteQueue(),emergency_writer=emergency,observe=self.observe,
-            clock_policy=DEFAULT_POLICY,clock_max_assessments=None,max_connections=4)
+            clock_policy=DEFAULT_POLICY,max_connections=4)
         raw=asyncio.create_task(lane.run())
         baseline=None
         owned_trace=not tracemalloc.is_tracing()
@@ -104,7 +85,6 @@ class ClockSourceTests(unittest.IsolatedAsyncioTestCase):
             result=await task
             self.assertEqual(result['samples'],10002)
             self.assertEqual(lane._clock.pin.count,10002)
-            self.assertEqual(lane._clock.prior_anchors,())
             self.assertTrue(sampler.last_ack.assessment.aligned)
             self.assertLessEqual(len(writer.state.positions),4)
         finally:
@@ -116,10 +96,8 @@ class ClockSourceTests(unittest.IsolatedAsyncioTestCase):
             emergency.close();writer.abort()
         def records():
             for path in lane.segments:yield from iter_segment_records(path)
-        replay=replay_clock(records(),venue='deribit',environment='production',capture_id='capture',
-            process_session_id='process',provenance=provenance,policy=DEFAULT_POLICY,
-            expected_pin=lane._clock.pin,max_assessments=10002)
-        self.assertEqual(replay.assessment,sampler.last_ack.assessment)
+        assessment=replay_clock(records(),provenance=provenance,policy=DEFAULT_POLICY,pin=lane._clock.pin)
+        self.assertEqual(assessment,sampler.last_ack.assessment)
 
     async def test_unavailable_measurement_is_durable_unaligned_then_recovers(self):
         calls=[]
@@ -130,7 +108,7 @@ class ClockSourceTests(unittest.IsolatedAsyncioTestCase):
         lane,sampler=await self.setup_sampler(max_samples=4,read=read)
         result=await sampler.run();self.assertEqual(result['failures'],1)
         self.assertTrue(sampler.last_ack.assessment.aligned)
-        await self.finish(lane);self.assertTrue(self.replay(lane).assessment.aligned)
+        await self.finish(lane);self.assertTrue(self.clock_replay(lane).aligned)
         source=next(r for r in self.records(lane) if r.receipt.connection_id==SOURCE)
         body=strict_json(source.body);self.assertEqual(base64.b64decode(body['stderr_base64']),b'not running\n')
         assessments=[strict_json(r.body) for r in self.records(lane) if r.channel=='clock_assessments']
@@ -147,7 +125,7 @@ class ClockSourceTests(unittest.IsolatedAsyncioTestCase):
             return await self.read()
         lane,sampler=await self.setup_sampler(max_samples=3,read=read);holder['lane']=lane
         await sampler.run();self.assertTrue(lane.health()['accepting'])
-        await self.finish(lane);self.replay(lane)
+        await self.finish(lane);self.clock_replay(lane)
         bodies=[strict_json(r.body) for r in self.records(lane) if r.receipt.connection_id==SOURCE]
         self.assertEqual(bodies[1]['completed']['monotonic_ns']-bodies[1]['start']['monotonic_ns'],1)
         self.assertGreaterEqual(bodies[1]['uncertainty_ns'],4)
@@ -168,7 +146,7 @@ class ClockSourceTests(unittest.IsolatedAsyncioTestCase):
             release.set()
             with self.assertRaises(asyncio.CancelledError):await task
         self.assertTrue(sampler._terminal);self.assertEqual(sampler.samples,1)
-        await self.finish(lane);self.replay(lane)
+        await self.finish(lane);self.clock_replay(lane)
 
     async def test_stop_during_timer_and_early_timer_failure(self):
         entered=asyncio.Event()
@@ -176,11 +154,12 @@ class ClockSourceTests(unittest.IsolatedAsyncioTestCase):
         lane,sampler=await self.setup_sampler(max_samples=3,wait_until=wait)
         task=asyncio.create_task(sampler.run());await asyncio.wait_for(entered.wait(),5)
         sampler.stop();self.assertEqual((await task)['samples'],1)
-        await self.finish(lane);self.replay(lane)
+        await self.finish(lane);self.clock_replay(lane)
         async def early(deadline):pass
         lane,sampler=await self.setup_sampler(max_samples=3,wait_until=early)
         with self.assertRaisesRegex(ValueError,'timer woke early'):await sampler.run()
         self.assertFalse(lane.health()['accepting'])
+        self.assertEqual(lane.health()['venue_failure'],'snapshot_schedule_clock_invalid')
 
     def test_tracking_schema_staleness_local_reference_leaps_and_rounding(self):
         utc=self.utc

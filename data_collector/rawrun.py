@@ -1,4 +1,4 @@
-"""Measured raw owner shared by public-feed acquisition paths."""
+"""Measured raw owner of one event-stream run."""
 import asyncio
 from dataclasses import asdict, replace
 import shutil
@@ -16,10 +16,8 @@ from .writer import SessionWriter
 
 
 class RawOwner:
-    def __init__(self, root, config, observer, *, universe=None, batch_size=1,
-                 clock_read=None, clock_wait=None):
+    def __init__(self, root, config, observer, *, clock_read=None, clock_wait=None):
         self.root,self.config,self.observer=root,config,observer
-        self.universe,self.batch_size=universe,batch_size
         self.clock_read,self.clock_wait=clock_read,clock_wait
         self.writer=self.emergency=self.lane=self.sampler=None
         self.raw_task=self.clock_task=None
@@ -30,15 +28,13 @@ class RawOwner:
         _mkdir(self.root)
         disk=shutil.disk_usage(self.root)
         if disk.free<5*1024**3 or disk.free/disk.total<.10:
+            # result.json stores this text, so it stays as older runs have it.
             raise ValueError('disk free below v2 stop threshold')
         source=_freeze_source(self.root)
         _publish_bytes(self.root/'config.json',self.config.to_bytes())
-        if self.universe is None:
-            pending=canonical(dict(schema='dc.pending-universe/1',scope='discovery not yet acquired'))
-            _publish_bytes(self.root/'pending-universe.json',pending)
-            universe_hash=digest(pending)
-        else:universe_hash=digest(self.universe)
-        self.provenance=Provenance(source,self.config.config_sha256,universe_hash)
+        pending=canonical(dict(schema='dc.pending-universe/1',scope='discovery not yet acquired'))
+        _publish_bytes(self.root/'pending-universe.json',pending)
+        self.provenance=Provenance(source,self.config.config_sha256,digest(pending))
         self.capture='capture-'+self.root.name
         self.process='process-'+uuid.uuid4().hex
         try:
@@ -49,8 +45,7 @@ class RawOwner:
             self.emergency=Journal(self.root/'emergency.wal',venue=self.config.venue,
                 environment=self.config.environment,create=True)
             self.lane=ArchiveLane(self.writer,ByteQueue(),emergency_writer=self.emergency,
-                observe=self.observer,clock_policy=DEFAULT_POLICY,clock_max_assessments=None,
-                raw_batch_size=self.batch_size)
+                observe=self.observer,clock_policy=DEFAULT_POLICY)
             self.raw_task=asyncio.create_task(self.lane.run())
             self.sampler=ChronyClockSampler(self.lane,executable=self.config.chronyc,
                 max_samples=None,read=self.clock_read,wait_until=self.clock_wait)

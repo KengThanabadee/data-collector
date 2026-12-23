@@ -1,101 +1,104 @@
-# Data Collector (DC) — status and evidence
+# Status and evidence
 
-V1 follows [SPEC v1](docs/SPEC_V1.md). V2 follows [SPEC.md](SPEC.md). The chunk-by-chunk log up to 28 October 2026 is archived in [docs/v2/history/](docs/v2/history/PLANS_2026-10.md).
+This document says what has been observed, what has not, and what comes next. The contracts are in [SPEC.md](SPEC.md).
 
-## Current state — 12 November 2026
+## Now (23 December 2026)
 
-Keng changed the [collection scope](docs/v2/COLLECTION_SCOPE.md) on 8 November 2026 to one grid fired at :00 UTC every minute across Deribit, Bybit and Binance, plus three event streams. The 100 ms path is superseded. Its [31 October scope](docs/v2/history/COLLECTION_SCOPE_2026-10-31.md) and the [3 November state and steps](docs/v2/history/PLANS_2026-11-08.md), including every measured run, are kept as history.
+- Both live paths work: the minute grid, and the Binance and Bybit event streams.
+- Nothing is recording. The Lima VM is stopped and there is no server. The data has no free history, so every day without a run is lost.
+- The cleanup is finished on the branch `cleanup` ([PR #18](https://github.com/KengThanabadee/data-collector/pull/18)) and waits for a review of the whole branch and Keng's approval.
 
-- V1: Deribit REST snapshot collector with CLI, archive reader and systemd units. One full public-API capture ran locally (BTC 884/884, ETH 766/766). Its REST transport and archive are the base for the minute-snapshot service.
-- V2 event capture uses WAL and immutable segments. The shipped profiles subscribe to Binance `!forceOrder@arr` on `/market`, Bybit linear `allLiquidation` for BTCUSDT and ETHUSDT, and Bybit option `publicTrade` for BTC and ETH. A three-minute Lima run verified all subscription ACKs and archived Binance liquidations and Bybit BTC/ETH option trades. The Bybit liquidation channels were quiet during that sample. Evidence is in `~/dc-event-ticket6-20261108T075515Z`.
-- Minute grid: the Deribit REST profile captures and reads back 11 requests per UTC minute through the v1 transport and archive. Recorded-reply tests exercise byte and timestamp fidelity, per-request outcomes, missed slots, clock steps and interrupted-run recovery.
-- The Deribit `ticker.<name>.agg2` sampler reads back native ticker frames and changed metadata on the same grid. Recorded-reply tests covered subscription ACKs, reconnects, new listings on a healthy connection and retirement at 08:00 UTC.
-- Bybit REST minutes include BTC/ETH option and hedge-perp tickers and configurable depth at 25 levels. Recorded-reply tests cover hourly reselection, changed paginated metadata and risk tiers, daily settlement and per-request outcomes. The depth selection rule remains open for production review.
-- Binance USDⓈ-M REST minutes include depth at 20 levels, open interest, and changed instrument metadata. Recorded-reply tests cover the fixed build-time universe, per-IP weight admission and explicit guard skips. The production symbol universe remains open.
-- Hourly minute journals and daily zstd sealing now verify readback before cleanup. Temporary-archive tests cover interrupted publication and torn appends, manifest conflicts, and protection of the last two completed UTC days until offsite confirmation.
-- A three-minute Lima run of `49145f5` verified 315 successful market requests each minute. Deribit had 1,712 fresh sampler rows in the second and third minutes. Binance reported 301, 300, and 300 weight. Evidence is in `~/dc-minute-smoke-20261108T115933Z`.
-- The integrated review fixes preserve retirement controls, explicitly identify unavailable Bybit depth, recover readback during pruning, and isolate past seal failures from live capture.
-- PR #9 review follow-up preserves native Bybit pagination and recovers the depth plan with its minute index. It also preserves failed Deribit metadata replies, marks disconnected samples stale and payload-free slots as gaps, and restores Bybit selections and late Deribit evidence from the verified daily pair.
-- [Ticket #8](https://github.com/KengThanabadee/data-collector/issues/8) passed on Lima at `76fbe15`. All 62 minutes from 07:42 through 08:43 UTC on 10 November verified with no gaps and 315 successful market requests each. Deribit acknowledged all 92 observed new options and retirement of all 110 expiring options. Both event archives verified, including Binance liquidations, Bybit BTC and ETH linear liquidations, and Bybit BTC and ETH option trades. Combined peak RSS was 195.5 MiB, peak CPU was 51.7% of one core, and Binance weight was 300 in 60 minutes and 301 in two. Peak sampled UTC uncertainty was 72.9 ms. The fresh archive roots and reports are under `~/dc-minute-acceptance-20261110T074026Z` on `dc-acceptance`.
-- Ticket #8 passed again on Lima at `677a3e5`, whose code is identical to `bae997b`. All 62 minutes from 07:53 through 08:54 UTC on 12 November verified with no gaps and 315 successful market requests each. Deribit acknowledged all 138 observed new options and retirement of all 120 expiring options. Both event archives verified with live pushes on all five configured topics and one Binance and two Bybit connections without rejection or throttling. Combined peak RSS was 205.4 MiB, peak CPU was 43.6% of one core, and Binance weight was 300 in 60 minutes and 301 in two with zero guard skips. Peak sampled UTC uncertainty was 56.1 ms. Scaled by each profile's observed duration, the unsealed archives grow by about 3.78 GB/day for the minute grid, 83 MB/day for Binance events and 145 MB/day for Bybit events. The archive roots and reports are under `~/dc-minute-acceptance-20261112T074810Z` on `dc-acceptance`.
-- Historical 100 ms measurements (not acceptance of the new scope): the Deribit all-options hour produced 7.15 GB/hour of native payload, about 160 GiB/day; a ten-minute Deribit probe crossed 08:00 UTC with 118 retirements and zero rejected subscriptions.
+## Observed on live markets
 
-## Active work
+**The one-hour test.** Two runs of a little over an hour across 08:00 UTC, on the Lima VM `dc-acceptance`, both passed the [one-hour test](docs/ACCEPTANCE.md#2-the-one-hour-live-run). Each run was the minute grid and both event streams together, with the code from before the cleanup.
 
-The minute-collection spec and tickets are in [GitHub issue #1](https://github.com/KengThanabadee/data-collector/issues/1). Use `minute-grid` as the integration branch. The [collection scope](docs/v2/COLLECTION_SCOPE.md) defines capture and acceptance.
+| | 10 November | 12 November |
+|---|---|---|
+| Commit | `76fbe15` | `677a3e5` |
+| Minutes recorded | 62, no gap (07:42–08:43 UTC) | 62, no gap (07:53–08:54 UTC) |
+| Requests per minute | 315, all `ok` | 315, all `ok` |
+| New options subscribed | 92 of 92 | 138 of 138 |
+| Expired options unsubscribed | 110 of 110 | 120 of 120 |
+| Event runs | both verified, data on all five topics | both verified, data on all five topics |
+| Peak memory, all programs together | 195.5 MiB | 205.4 MiB |
+| Peak CPU | 51.7% of one core | 43.6% of one core |
+| Binance budget used per minute | 300, twice 301 | 300, twice 301 |
+| Upper bound of the clock error | 72.9 ms | 56.1 ms |
+| Evidence on the VM | `~/dc-minute-acceptance-20261110T074026Z` | `~/dc-minute-acceptance-20261112T074810Z` |
+
+**Shorter runs on days when the market moved sharply.** The minute grid ran directly on Keng's Mac (macOS), and the event streams ran for 20 minutes each in the VM. All six event runs verified. The code was commit `1c201f3`, which already had the first three steps of the cleanup.
+
+| Day | Minute grid (UTC) | Result |
+|---|---|---|
+| 21 November | 08:59–09:04, 6 minutes | no gap, all requests `ok` |
+| 23 November | 15:14–15:19, 6 minutes | no gap, all requests `ok` |
+| 6 December | 07:15–07:20, 6 minutes | no gap, all requests `ok` |
+| 6 December | 07:23–08:10, 48 minutes | no gap; 192 expired instruments unsubscribed at 08:00; 15,119 of 15,120 requests `ok` |
+
+The one failed request was Bybit's ETH option tickers at 08:05. Bybit answered `retCode 10006` (rate limit), although the grid stays far below the documented limit. The recordings and a note on each day are in `data/snapshots/` on Keng's Mac.
+
+**Disk.** Scaled up to a day, the minute grid needs 3.8 GB (12 November), 4.3 to 4.4 GB (21 and 23 November) and 4.8 GB (6 December). It grows with the number of listed options. About half of it is the work logs in `work/`; the rest is the hourly journals and the minute files. All three stay on the disk until `minute-prune`. In the one-hour run of 12 November, the events added 83 MB a day for Binance and 145 MB for Bybit.
+
+## Not observed yet
+
+- **A whole day.** The longest run of the present collector was 66 minutes. No live day has been sealed, copied away or deleted, so the size of a sealed day is unknown. Tests cover these steps with small made-up archives.
+- **A server.** Every live run was on Keng's Mac, in the VM or directly on macOS.
+- **The finished cleanup on a live market.** The golden tests show that it writes the same files from the same replies.
+- **The end of a long event run.** The stop at 10,000 segments (about 7 days) and the stop at 127 connection attempts were tried in December with fake connections, not on a live run. So was a clean stop after 8,800 segments, as many as in 6 days, which `verify-run` could read.
+- **A real crash or outage.** Tests kill a program and recover its data, but no live run was killed.
+
+## The cleanup of December 2026
+
+The repository held two retired designs beside the working collector: the original Deribit program (`option_collector`) and the recorder of every order-book change. Spec [#10](https://github.com/KengThanabadee/data-collector/issues/10) removed both. The last commit before the cleanup has the tag `pre-cleanup-2026-11`.
+
+- **What is recorded and every file format stayed the same.** `tests/test_golden.py` compares new output with archives written by the tagged code.
+- **The program shrank from about 17,400 to 6,000 lines**, and the tests from about 15,000 to 5,200 lines. There are now 209 tests.
+- **Names:** one package `data-collector`, version 0.2.0, and the configs `binance-events.toml` and `bybit-events.toml`.
+- **What the tag is for:** use a checkout of it to [read older archives](#read-an-older-archive), and to read the removed documents and the notes on the old order-book runs. trading-bot's `bot.convert` needs it too.
+
+```sh
+git show pre-cleanup-2026-11:PLANS.md
+```
+
+### Read an older archive
+
+The older recordings in `data/` need the old code. Check it out once, in a folder of its own beside this one:
+
+```sh
+git worktree add --detach ../data-collector-old pre-cleanup-2026-11
+```
+
+**Archives of the Deribit program** are in `data/production`, `data/export-validation` and `data/validation-delivery`. One archive is one folder that holds a `manifest.json`. This command checks its checksums and prints its manifest, which is long; it changes nothing in the archive:
+
+```sh
+ARCHIVE="$PWD/data/production/snapshots/2026/10/19/manual/31bdc7e6-4108-4505-b9e4-d707b64d3cfd/BTC"
+PYTHON="$PWD/.venv/bin/python"
+(cd ../data-collector-old && "$PYTHON" -m option_collector verify "$ARCHIVE")
+```
+
+**Old event runs** are in `data/v2-live-discovery/runs`. In the last line, use `-m data_collector verify-run` with the run folder instead.
+
+**The first probes** in `data/v2-probes` have no command. The present code reads their segments: `iter_segment_records(folder)` in `data_collector.segments`, for each folder in `archive/segments/`. One of the four probes is empty.
+
+## Next
+
+1. Review the whole `cleanup` branch and merge PR #18 when Keng approves.
+2. Refactor. The cleanup moved and deleted code without redesigning it.
+3. Decide on a server, and with it the open points in the [collection scope](docs/COLLECTION_SCOPE.md#open). Then pass the [gates for unattended running](docs/ACCEPTANCE.md#3-before-it-runs-unattended).
+
+## Known limits to solve before a server
+
+- Nothing restarts a program, sends an alarm or copies data away.
+- Deleting old minutes needs the recorder stopped, so each deletion costs some minutes.
+- An event run that reaches about 7 days ends as failed and needs the [recovery step](docs/RUNNING.md#recover-a-run). `verify-run` cannot read it.
+- A network outage of about an hour ends a Bybit run, and about two hours a Binance run, because failed connection attempts use up the limit of 127.
+- The minute grid does not check the free disk space or the clock.
 
 ## Notes
 
-- 8 November scope wording: "BTC/ETH option" on Deribit means currency BTC/ETH (inverse) instruments, so USDC linear options stay not_enabled; the Bybit hedge perps for `allLiquidation` start as BTCUSDT and ETHUSDT; a sampler instrument with no value since its subscribe is written as missing; a Binance request skipped by the weight guard is recorded as missed.
-- 8 November scope: the orchestrator's contracts index still needs the new date; that file lives in the orchestrator repository, not here.
-
-Notes below this line were written under the superseded 100 ms scope. They are kept for their decisions and evidence locations; where one mentions step 5, the 120-second listing deadline or the expiry-window run, it no longer applies.
-
-- Reviewed Bybit step-4 integration: exp/bybit-a BTC/ETH option tickers/publicTrade now run from this repo with the shipped config/v2-bybit-options.toml, strict 120-second first-ACK deadline, ACK/first-push coverage through stop and reconnect gaps, and ticker/trades recorded in the run config; 755 tests pass. Live capacity and step 5 await the VPS.
-- Bybit review note: assign() may place a new listing on a reconnecting shard; an outage like the observed 150/70-second ones would then miss the 120-second deadline. Prefer ready shards if this appears on the VPS.
-- Bybit review note: in an unbounded run one late first ACK or one unrecognized message fails the whole capture at stop (raw kept); revisit per-shard failure if continuous VPS runs hit it.
-- Repository renamed to data-collector on 3 November 2026 (GitHub and local folder); the v1 option_collector package, CLI, service and user names stay unchanged for v1 compatibility.
-- Step-4 decision: follow the local scope strictly: an option still active at stop needs ACK and first push even when observed in the last 120 seconds; only archived retirement ends its coverage requirement. Keep long reconnects as explicit gaps, and enforce the first-listing deadline independently.
-
-- Reviewed Binance selected-feed chunk: configured USDⓈ-M books/trades and /market all-symbol liquidations now run raw with append-only metadata, exact recorded-reply fixtures and per-route ACK/first-book verification; the final five-minute run above passed readback, and delivery stops after step 3.
-
-- Binance choice: the configured list is explicit and fixed for a run, full UM exchangeInfo is appended every 60 seconds, and quiet trades/liquidations require ACK without a fabricated push. Keep all native all-market liquidation rows, including possible CM st/ps identities, in multiplex raw envelopes; no COIN-M subscription is added.
-- Binance exact source bundle: official SDK revision 13fda514bb2a4358712d849aa3163a0505d96da0 schema/models and official llms-full documentation are archived under experiments/results/binance-selected-sources and dc-acceptance ~/dc-binance-selected-evidence/sources-20261103; hashes, retrieval details and recorded-reply fixture provenance are in docs/v2/binance-selected-source-evidence.json. Empty catalogue replies were not treated as schema evidence.
-
-- Reviewed worker capacity: two stable live partitions with negotiated WebSocket deflate completed 300.429 post-ready seconds in dc-acceptance under caffeinate -i -s; verify-run passed 520,070 records, six universe versions and cross-worker coverage of all 1,630 inverse options. Two connections stayed open, no rejection/throttle or too-slow close, index lag medians 136.502/126.871 ms and peaks 6.949/7.260 s returned to about 100 ms at stop; peak summed RSS 305,152 KiB and CPU 196.93%. Evidence: ~/dc-top20-evidence/20261103T080456Z, raw root ~/dc-top20-data/runs/a3288661fd7144638d8e99f4c592a31c. This meets the development capacity brief, not the later expiry-window acceptance.
-
-- Worker transport diagnosis: the isolated two-worker probe at ~/dc-top20-evidence/20261031T135524Z verified 1,770 options but reached 75.509/57.252-second index lag; 60-second stack sampling found each receiver idle in select for over 57 seconds and socket queues near empty. Enable negotiated WebSocket deflate to reduce network demand while preserving decoded native payload bytes.
-
-One line per deferred idea or choice made while working.
-
-- Unmerged branch `docs/consolidate` (eb15a8b, worktree `~/Developer/data-collector-docs`, 1 Nov 2026) reorganises docs, moving docs/v2/* into docs/history/v2/. Before merging after this goal, carry over doc edits made on main since then: AGENTS.md, docs/OPERATIONS.md, the docs/v2/RUNNING.md export section, docs/v2/COLLECTION_SCOPE.md and docs/v2/history/data-collector-spec-review.md. Experiment worktrees were removed after step 4; branches exp/bybit-a and exp/bybit-b remain.
-
-- Scope correction: Binance all-symbol liquidations are now selected on /market as a throttled stat-arb feature; the earlier not_enabled decision is superseded. Bybit option depth remains not_enabled pending known order sizes, with its lack of an archive recorded under COLLECTION_SCOPE.md Open.
-- Reviewed identity-validation optimization preserves C0 rejection and accepted Unicode; its unprofiled 300.457-second full-universe run passed verify-run for 422,155 WebSocket messages and two versions, but still had one connection-too-slow close and 16.497-second peak index lag (303.716 ms median). Use workers rather than keep tuning the serialized path.
-- Worker capacity choice: start with two stable symbol partitions and a shared REST/subscription pacing file; keep lifecycle, trades and index as independently received raw copies per worker, explicitly report the physical copies, and verify each partition against its full archived discovery rather than freeze a startup list.
-- Optimized development evidence: dc-acceptance `~/dc-top20-data/runs/e681535761c44d96969cbf3e805e46e2`, reports under `~/dc-top20-evidence/20261031T125137Z`; 1,770 initialized inverse options, 304,067,667 native bytes, zero rejected/throttled subscriptions, peak RSS 141,472 KiB and CPU 105.42%; this is not expiry-window acceptance.
-- Bybit network correction: configure REST and WebSocket hosts independently; acceptance must use api.bytick.com and stream.bytick.com because api.bybit.com and stream.bybit.com do not resolve on this network. Binance endpoints work normally. Bybit transport wiring remains step 4.
-- Throughput measurement attempt at `~/dc-top20-evidence/20261031T123931Z` ended at the unchanged 600-second clock-warmup deadline with zero WebSocket frames; its 87-record failed archive verified for raw integrity only. Reset stale chrony source history and requested fresh samples without a clock step, but root-distance uncertainty remains too high for a new capacity claim.
-- Collection decision clarification carried over: option features use Deribit, perp features use Binance even for Deribit option research, and costs use trading-venue quotes subject to the documented Bybit perp proxy; selected live feeds are unchanged.
-- Step-2 development evidence: dc-acceptance `~/dc-top20-data/runs/7907085f02bf4add8f797231cc95fe90`, reports under `~/dc-top20-evidence/20261031T075603Z`; 600.567 post-ready seconds, peak sampled RSS 193,468 KiB and CPU 108.51%, index receipt lag up to 45.137 seconds; profile the receiver before choosing further parallelism.
-- Reviewed step-2 timing corrections: reconcile eligibility at the current receipt clock, retain each new instrument's own first observation, and briefly remember retired identities so delayed settlement notifications do not become false new listings; prune consumed verifier lifecycle receipts after reconciliation.
-- Step-2 CPU profile: the 90.332-second post-ready development run at `~/dc-top20-evidence/20261031T123036Z` passed verify-run for 103,723 WebSocket messages and two versions/connections; cProfile attributed 46.193 cumulative seconds to identity text validation across capture initialization and recording, so remove its repeated Python character loop before adding workers.
-- Final acceptance needs closing current/recently-delivered metadata reconciliation to detect a listing created during a transport gap that reaches the end of the run; per-version coverage alone cannot prove its absence.
-- Expired-instrument source correction: history.deribit.com get_instruments?expired=true returns expired instruments (124,759 BTC options verified 31 October); include_old=true returned only 985 active options.
-- Independent-review correction: prior committed docs incorrectly treated Bybit settlement as unavailable and its character cap as per request; new-delivery-price supplies settlement, and the plan now shards connections with headroom rather than splitting requests on one connection.
-- Independent-review correction: old all-options measurements included broader currency variants; they do not certify the selected inverse-only scope. The dynamic projection is restricted by native base/settlement metadata, with USDC option/index feeds explicitly disabled.
-- Depth-20 correction: the selected book push has no type field; step 2 must require its first push after ACK, while the old diff-feed snapshot check remains historical only.
-
-- Reviewed-scope update: transition timing, optional intraday strikes, the Bybit live cap probe, resource sizes and throttling are record-only; rejection and the explicit lifecycle/verification failures determine acceptance.
-- Metadata acquisition remains append-only across Deribit instruments, Binance exchangeInfo and Bybit instruments-info; Bybit funding history is a separate downloadable source with 200 rows per request.
-- Rediscovery foundation: config/v2-deribit-live-options.toml runs the changing-universe Deribit path with append-only metadata and per-version verification; Bybit PreLaunch/pagination policy is shared, and its transport wiring remains in step 4. The live path still uses the preceding per-instrument feeds until step 2; no expiry-window acceptance claim.
-- Rediscovery recovery choice: preserve the last successful metadata dependency through failed refreshes, fail unresolved listing observations at stop, and drain admitted receive tails and HTTP acquisition before closing their owners.
-- Rediscovery integration constraints: retain Bybit Delivering tickers until deliveryTime; preserve the earliest lifecycle observation through REST lookup; bind ACKs to exact requested channels, connection and listing incarnation.
-- Revised-scope timing conflict addressed in the live rediscovery path: archive observation/request/ACK/retirement records and check Deribit creation-to-ACK within 120 seconds as a conservative subscription bound; retain request latency separately. Expiry-window acceptance remains pending.
-- Scope documentation chunk: selected feeds, disabled-feed reasons and expiry-window acceptance now agree across SPEC.md, FEEDS.md and this plan; runtime implementation remains pending.
-- Scope alignment: copied the full 31 October decision into docs/v2/COLLECTION_SCOPE.md; historical recipes and measurements remain visible, with dropped feeds disabled rather than erased.
-- Acceptance planning: a non-expiry-window probe is development evidence only; the final run must start by 07:25 UTC and continue past 08:00 UTC across all selected venues.
-
-- Lima dc-acceptance resources: 6 vCPU, 6 GiB RAM and a 100 GiB sparse disk (root filesystem 96 GiB) for measured all-options raw throughput and storage; only this VM is used.
-- Lima dc-acceptance setup: chrony is the sole clock setter; remove CAP_SYS_TIME from lima-guestagent via its chrony-clock-owner.conf systemd drop-in after observed host-agent steps repeatedly prevented alignment; collector clock policy remains unchanged.
-- Lima chrony reference freshness: cap source maxpoll at 7 (128 seconds), persisted in chrony.conf with its prior version retained, after the adaptive 1,024-second poll interval exceeded the collector's 300-second reference-age limit; no policy relaxation or clock step.
-- Full-universe scaling: one-process CPU saturation caused documented Deribit heartbeat/too-slow closes; use four disjoint CLI workers from one verified frozen discovery with a shared one-request-per-second subscription budget, supervisor-death guards and exhaustive aggregate verification.
-- Full-universe probe: per-message fsync and repeated whole-plan set comparisons were throughput bottlenecks; bounded FIFO group commit preserves receipt order, clock barriers and fsync-before-ack, and plan equality is skipped after initialization.
-- Full-universe rotation: the first hour attempt stopped on the 5-second durability deadline during large-segment sealing; raw segments now target a configurable 8 MiB rather than 64 MiB, with the deadline unchanged.
-- Historical all-options plan freezes every listed option in the startup discovery (including returned inactive states); uses book/ticker/trades 100ms, batches at most 500 channels and at most one subscription request per second on one healthy socket; quiet trades require ACK, not a fabricated initial trade.
-- All-options hour evidence: `~/dc-all-options-data/runs/467b3e8616744e1cb69dff8e2f6855b0/all-options` and its parent discovery in dc-acceptance; config, 1-second resources, chrony reports and summary under `~/dc-all-options-evidence/20261030T172150Z/`.
-- Historical futures/index selection: freeze every discovered native future, including perpetual and coin/linear variants, plus each metadata price_index dependency; shared raw envelopes use multiplex product and retain exact native topics/data rather than labelling index messages as futures.
-- Futures/index hour evidence: `~/dc-futures-data/runs/4c65d28370dd43038df8dd800801b234/continuous` and its parent discovery in dc-acceptance; config, chrony reports, resources, summary and successful verification under `~/dc-futures-evidence/20261030T185115Z/`.
-- Reconnect pacing follows FEEDS.md after the observed DNS outage: exponential 1/2/4…60-second backoff with jitter, reset after full initialization; stop and supervisor-death checks continue during the wait.
-- Binance discovery: request showPermissionSets=false after measuring a 17.8 MB spot response; preserve all BTC/ETH rows and native filters, mark non-trading rows explicitly, and leave unavailable spot listing incarnation null rather than infer it.
-- Binance discovery evidence: `~/dc-binance-data/runs/de94c7c122b949bd883599c49fbea549` in dc-acceptance; config, output and successful verification under `~/dc-binance-evidence/20261030T201903Z/`.
-
-- Continuous clock sampling: remove both sampler and durable-assessment count caps in the raw path; preserve finite library defaults and bounded clock epoch history.
-- Continuous capture: keep healthy sockets open; rebind archive ownership after 64 closed/failed connections, between retries.
-- One-hour acceptance on 30 October 2026: first/last WebSocket receipt 18:18:56–19:18:55 Bangkok time; 1,338 BTC and 946 ETH book messages. Collector RSS sampled every 30 seconds stayed at 118,276–118,292 KiB after startup (16 KiB increase); startup peak was 172,540 KiB.
-- Evidence stays inside `dc-acceptance`: `~/dc-data/runs/a46be2c3649e4d7d910b13e94b1abb59/continuous`; retain its parent discovery run. Config, chrony reports, memory samples and verification are under `~/dc-acceptance-evidence/20261030T111739Z/`; the local non-raw summary is `experiments/results/lima-acceptance-20261030/summary.json`.
-- Timing evidence: 123 archived clock assessments included 91 aligned and 32 unaligned (warmup, wall steps or reference uncertainty). These labels are retained in raw capture; the one-hour result does not certify continuous UTC alignment.
-- Separate shutdown probes: SIGINT during warmup stopped cleanly with a failed/incomplete result and a verified raw prefix; a later startup timed out at 180 seconds after measured wall steps and uncertainty above 100 ms. Clock policy was preserved; live SIGINT after book acquisition was not observed, while cancellation/reconnect fixtures passed.
+- The launcher for the acceptance run was a temporary file and is gone. It must be rebuilt, with the new config names, before the next live run.
+- The branch `docs/consolidate` (worktree `~/Developer/data-collector-docs`, 1 November) reorganised the old documents and was never merged. The rewrite of December 2026 replaces it.
+- orchestrator's contracts index still points to `docs/v2/`; the documents are now in `docs/`.
 
 ## Research
 

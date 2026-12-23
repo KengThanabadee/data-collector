@@ -8,13 +8,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from data_collector.contracts import Provenance, RawRecord, Receipt, StreamKey, canonical
-from data_collector.cutoffs import ClockAnchor, CutoffCoordinator, IngressWriter, MINUTE_NS
+from data_collector.contracts import Provenance, StreamKey, canonical
 from data_collector.journal import Journal, JournalDamaged, JournalFull, JournalLimits
-from data_collector.ledger import DurableLedger
 from data_collector.segments import SegmentLimits, iter_segment_records, verify_segment
 from data_collector.writer import SessionWriter, recover_session
-from tests.test_dc_contracts import raw
+from tests.helpers import raw
 
 
 class WriterTests(unittest.TestCase):
@@ -27,7 +25,7 @@ class WriterTests(unittest.TestCase):
 
     def writer(self, **overrides):
         kwargs = dict(venue='deribit', environment='production', capture_id='capture',
-                      process_session_id='process', provenance=self.provenance, started_utc_ns=MINUTE_NS,
+                      process_session_id='process', provenance=self.provenance, started_utc_ns=60_000_000_000,
                       now_ns=lambda: self.clock[0], limits=JournalLimits(max_record_bytes=4096, target_bytes=3000, max_streams=8),
                       segment_limits=SegmentLimits(max_record_bytes=4096, max_uncompressed_bytes=16384, max_compressed_bytes=16384),
                       rotate_ns=60, max_segments=16)
@@ -59,7 +57,6 @@ class WriterTests(unittest.TestCase):
         for record in expected:
             self.assertEqual(writer.append(record), record.record_id)
         self.assertGreater(len(writer.committed), 0)
-        self.assertEqual(list(writer.encoded_records(allow_unsealed=True)), [record.to_bytes() for record in expected])
         segments = writer.finish()
         self.assertEqual([record.to_bytes() for record in self.records(segments)], [record.to_bytes() for record in expected])
         self.assertEqual(writer.state.positions[expected[0].receipt.stream_key], 5)
@@ -152,38 +149,6 @@ class WriterTests(unittest.TestCase):
         writer.abort()
         self.assertEqual(len(self.records(recover_session(writer.directory, self.root/'archive'))), 1)
 
-    def test_cutoff_and_ledger_controls_restore_across_automatic_rotations(self):
-        writer = self.writer(limits=JournalLimits(max_record_bytes=32768, target_bytes=6000, max_streams=16),
-                             segment_limits=SegmentLimits(max_record_bytes=32768, max_uncompressed_bytes=65536, max_compressed_bytes=65536))
-        ingress = IngressWriter(writer, 'capture', 'process')
-        coordinator = CutoffCoordinator(writer, capture_scope='capture', capture_id='capture',
-                                       process_session_id='process', provenance=self.provenance)
-        ledger = DurableLedger(writer, ledger_id='ledger', capture_scope='capture', capture_id='capture',
-                               process_session_id='process', provenance=self.provenance)
-        c = MINUTE_NS
-        pin = ledger.initialize(utc_ns=c-100, monotonic_ns=1000, clock_epoch='epoch')
-        anchor = ClockAnchor('process', 'epoch', c-100, 1000, 0, 2)
-        ws = StreamKey('capture', 'process', 'connection')
-        coordinator.allocate(c, [ws], {key:'d'*64 for key in ['config','required_feeds','universe','metadata']},
-                             anchor=anchor, observed_utc_ns=c-100, monotonic_ns=1000, clock_epoch='epoch')
-        for seq in range(4):
-            record = replace(raw(seq, body=b'{"padding":"'+b'x'*2000+b'"}'),
-                             receipt=Receipt('capture','process','connection',seq,c-10,1090,'epoch'))
-            ingress.append(record)
-        barrier = ingress.barrier(anchor, c, now_monotonic_ns=1100, healthy_streams=[ws])
-        coordinator.close(0, barrier, ledger_pin=pin, utc_ns=c, monotonic_ns=1100, clock_epoch='epoch')
-        resolution = coordinator.resolutions[0]
-        self.assertGreater(len(writer.committed), 1)
-        segments = writer.finish()
-        factory = lambda: (record for path in segments for record in iter_segment_records(path))
-        with Journal(self.root/'reader.wal', venue='deribit', environment='production', create=True) as empty:
-            restored = CutoffCoordinator(empty, capture_scope='capture', capture_id='capture',
-                                        process_session_id='reader', provenance=self.provenance, prior_records=factory)
-            self.assertEqual(restored.resolutions[0], resolution)
-            loaded_ledger = DurableLedger(empty, ledger_id='ledger', capture_scope='capture', capture_id='capture',
-                                         process_session_id='reader', provenance=self.provenance, prior_records=factory, expected_pin=pin)
-            self.assertEqual(loaded_ledger.pin(), pin)
-
     def test_rotation_failure_is_fail_stop_and_offline_recovery_is_idempotent(self):
         for index, stage in enumerate(['after_seal','after_compression','after_archive','after_manifest','after_index']):
             def injected(current):
@@ -202,7 +167,7 @@ class WriterTests(unittest.TestCase):
         code = '''import os,sys
 from data_collector.writer import SessionWriter
 from data_collector.contracts import Provenance
-from tests.test_dc_contracts import raw
+from tests.helpers import raw
 root,stage=sys.argv[1:]
 def killed(current):
     if current==stage:os._exit(77)
@@ -227,6 +192,14 @@ w.append(raw());w.rotate()
             recover_session(writer.directory, self.root/'archive')
         self.assertFalse((writer.directory/'recovered.json').exists())
         self.assertEqual([r.record_id for r in self.records(segments)], [raw().record_id])
+
+    def test_missing_wal_that_was_opened_but_not_committed_stops_recovery(self):
+        writer = self.writer()
+        writer.append(raw());writer.rotate();writer.append(raw(1));writer.abort()
+        (writer.directory/'00000001.wal').unlink()
+        with self.assertRaisesRegex(ValueError, 'opened WAL dependency missing'):
+            recover_session(writer.directory, self.root/'archive')
+        self.assertFalse((writer.directory/'recovered.json').exists())
 
     def test_graceful_empty_trailing_wal_does_not_change_committed_recovery(self):
         writer = self.writer()

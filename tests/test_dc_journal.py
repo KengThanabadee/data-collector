@@ -1,6 +1,5 @@
 from dataclasses import replace
 from pathlib import Path
-import os
 import tempfile
 import unittest
 import subprocess
@@ -9,7 +8,7 @@ import signal
 from unittest.mock import patch
 
 from data_collector.journal import FRAME, MAGIC, Journal, JournalDamaged, JournalFull, JournalLimits, sync_directory
-from tests.test_dc_contracts import raw
+from tests.helpers import raw
 
 
 class JournalTests(unittest.TestCase):
@@ -150,3 +149,14 @@ with Journal(sys.argv[1],venue='deribit',environment='production') as wal:
                     wal.recover_tail();wal.append(raw(1))
                 self.assertEqual(len(list(path.parent.glob(path.name+'.recovery-*.json'))),1)
                 self.assertEqual(next(path.parent.glob(path.name+'.tail-*.bin')).read_bytes(),b'partial')
+
+    def test_bytes_changed_after_the_append_are_not_read_back_for_sealing(self):
+        with self.open(create=True) as wal:
+            wal.append(raw())
+            self.assertEqual(list(wal.encoded_records(allow_unsealed=True)), [raw().to_bytes()])
+            with self.path.open('ab') as dst: dst.write(b'extra')
+            with self.assertRaisesRegex(JournalDamaged, 'unexpected suffix'):list(wal.encoded_records(allow_unsealed=True))
+            with self.path.open('r+b') as dst:
+                dst.seek(len(MAGIC)+FRAME.size+5);byte=dst.read(1)
+                dst.seek(-1,1);dst.write(bytes([byte[0]^1]))
+            with self.assertRaisesRegex(JournalDamaged, 'frame changed'):list(wal.encoded_records(allow_unsealed=True))

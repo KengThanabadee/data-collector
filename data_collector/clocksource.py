@@ -107,7 +107,7 @@ class ChronyClockSampler:
     def __init__(self,lane,*,max_samples=100,interval_ns=None,timeout_seconds=5,
                  max_reference_age_ns=300_000_000_000,executable='chronyc',
                  read=None,wait_until=None):
-        if not isinstance(lane,ArchiveLane) or lane._clock is None or not lane.health()['accepting']:
+        if not isinstance(lane,ArchiveLane) or not lane.health()['accepting']:
             raise ValueError('accepting measured-clock lane required')
         if max_samples is not None:
             integer(max_samples,'samples',1)
@@ -207,7 +207,7 @@ class ChronyClockSampler:
         except asyncio.CancelledError:
             self._cancelled=True;self.stop();raise
         except Exception:
-            if self.lane.health()['accepting']:self.lane.halt_snapshot_schedule('snapshot_schedule_clock_invalid')
+            if self.lane.health()['accepting']:self.lane.halt_clock()
             raise
         finally:self._terminal=True;self.updated.set()
         if self._cancelled:raise asyncio.CancelledError

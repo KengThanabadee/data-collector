@@ -14,7 +14,8 @@ import subprocess
 import tempfile
 import time
 
-from option_collector.common import dumps, mkdir, process_lock, read_json, sha, sync_dir, write_bytes, write_json
+from . import RETIRED_TAG
+from .minute_files import dumps, mkdir, process_lock, read_json, sha, sync_dir, write_bytes, write_json
 
 
 LOGGER = logging.getLogger(__name__)
@@ -522,4 +523,7 @@ def read_minute_files(root, slot, *, reference_keys=()):
                     entry = _read_entry(line)
                     if entry["slot"] == slot:
                         return _decode_files(entry)
-    raise FileNotFoundError(path / "index.jsonl")
+    raise FileNotFoundError(
+        f"no minute {_utc(slot):%Y-%m-%dT%H:%MZ} in {root}: a stopped grid adds the minutes it missed as gaps "
+        f"when it starts again, see docs/RUNNING.md#stop-and-restart, and an older archive needs the tag {RETIRED_TAG}, "
+        "see PLANS.md#read-an-older-archive")

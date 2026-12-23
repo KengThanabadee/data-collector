@@ -12,8 +12,8 @@ from pathlib import Path
 import time
 
 from .contracts import Provenance, RawRecord, canonical, digest, integer, sha256, strict_json, text
-from .journal import FRAME, MAGIC, Journal, JournalDamaged, JournalFull, JournalLimits, Scan, _publish_bytes, sync_directory
-from .segments import SegmentContext, SegmentLimits, _mkdir, iter_segment_records, seal_segment
+from .journal import FRAME, Journal, JournalDamaged, JournalFull, JournalLimits, Scan, _publish_bytes, sync_directory
+from .segments import SegmentContext, SegmentLimits, _mkdir, seal_segment
 
 MAX_TERMINAL_BYTES = 8 * 1024 * 1024
 
@@ -288,28 +288,6 @@ class SessionWriter:
         self.poisoned = False
         return destination
 
-    def encoded_records(self, *, allow_unsealed=False):
-        self._ready()
-        if not allow_unsealed:
-            raise JournalDamaged('active rotating session is not sealed')
-        for path in self.committed:
-            for record in iter_segment_records(path, limits=self.segment_limits):
-                yield record.to_bytes()
-        yield from self.active.encoded_records(allow_unsealed=True)
-
-    def raw_records(self, *, allow_unsealed=False):
-        """Stream typed records without re-encoding already decoded segments.
-
-        Segment verification and active WAL frame checks run on every call.
-        The same serialized-owner restriction as encoded_records applies.
-        """
-        self._ready()
-        if not allow_unsealed:
-            raise JournalDamaged('active rotating session is not sealed')
-        for path in self.committed:
-            yield from iter_segment_records(path, limits=self.segment_limits)
-        yield from self.active.raw_records(allow_unsealed=True)
-
     def finish(self):
         self._ready()
         try:
@@ -395,7 +373,7 @@ def _recovery_evidence(directory, descriptor, paths):
     return references, terminals
 
 
-def recover_session(directory, archive_root, *, checkpoint=lambda stage: None,require_opened=False):
+def recover_session(directory, archive_root, *, checkpoint=lambda stage: None):
     """Seal preserved WAL prefixes, never reopen the previous ingress session.
 
     Original corrupt tails and seal/commit retries use the journal/segment evidence
@@ -435,21 +413,11 @@ def recover_session(directory, archive_root, *, checkpoint=lambda stage: None,re
         for ordinal,path in enumerate(proofs):
             if _read_json(path,2048)!=strict_json(_opened_bytes(descriptor,ordinal)):raise ValueError('opened WAL proof differs')
             if ordinal>=len(paths):raise ValueError('opened WAL dependency missing')
-        if require_opened and not proofs:raise ValueError('opened WAL proof required')
         # Seals and preserved loss evidence must never silently lose their WAL.
         for path in directory.iterdir():
             name=path.name
             if len(name)>13 and name[:8].isdigit() and name[8:13]=='.wal.' and not (directory/name[:12]).exists():
                 raise ValueError('orphan WAL seal/recovery evidence')
-        if require_opened and len(proofs)<len(paths):
-            # A creator may crash after the empty WAL fsync but before its proof.
-            # No writer exposed this ordinal, so only a clean empty suffix is safe.
-            if len(paths)!=len(proofs)+1:raise ValueError('unproved WAL suffix')
-            with Journal(paths[-1],venue=identity['venue'],environment=identity['environment'],
-                         limits=JournalLimits(**descriptor['journal_limits'])) as journal:
-                if journal.state.records or journal.state.reason or journal.seal_binding is not None:
-                    raise ValueError('unproved WAL contains data or seal evidence')
-            _publish_opened(directory,descriptor,len(proofs))
         complete = next((v for v in terminals if v['schema'] == 'dc.writer-complete/2'), None)
         references, destinations, total, positions = [], [], 0, {}
         for ordinal, path in enumerate(paths):
@@ -482,11 +450,6 @@ def recover_session(directory, archive_root, *, checkpoint=lambda stage: None,re
         for terminal in terminals:
             if terminal['segments'] != references or terminal['records'] != total:
                 raise ValueError('recovered prefix differs from durable terminal evidence')
-        if require_opened:
-            expected={path.name for path in destinations}
-            archive_segments=_archive_root(archive_root,descriptor)/'segments'
-            for path in archive_segments.iterdir() if archive_segments.exists() else ():
-                if path.name not in expected:raise ValueError('unindexed immutable archive evidence')
         result = dict(schema='dc.writer-recovered/2', session_sha256=digest(encoded), segments=references,
                       records=total, continuity='requires_new_session_and_interruption_controls')
         _publish_bytes(directory / 'recovered.json', _terminal_bytes(result))
