@@ -295,7 +295,7 @@ class BybitEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(verified['liquidation_pushes_observed'])
         self.assertEqual(verified['topics_seen'], ['allLiquidation.ETHUSDT', 'publicTrade.BTC'])
 
-    async def test_failed_verification_leaves_no_export_and_retains_the_native_burst(self):
+    async def test_an_unknown_message_and_its_native_burst_stay_readable_and_damage_leaves_no_export(self):
         shipped = load(CONFIG / 'bybit-events.toml')
         self.config = replace(shipped, data_root=self.root)
         self.session = BybitSession()
@@ -306,9 +306,13 @@ class BybitEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
                            and record.receipt.connection_id.startswith('linear-')]
         self.assertEqual(linear_messages[-2:], [self.session.linear_control, LIQUIDATION])
 
+        verified = verify_run(result['root'])
+        self.assertEqual((verified['archive_verified'], verified['capture_status']), (True, 'failed'))
+        with (Path(result['root']) / result['segments'][0] / 'records.jsonl.gz').open('ab') as archive:
+            archive.write(b'x')
         export = self.root.parent / 'events.jsonl'
         before = set(export.parent.iterdir())
-        with self.assertRaisesRegex(ValueError, 'unplanned Bybit linear'):
+        with self.assertRaisesRegex(ValueError, 'checksum differs: .*records.jsonl.gz'):
             verify_run(result['root'], export=export)
         self.assertEqual(set(export.parent.iterdir()), before)
 

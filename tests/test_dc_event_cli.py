@@ -164,10 +164,10 @@ class EventCommandTests(EventCommands, unittest.TestCase):
         self.assertEqual((code, captured['status']), (0, 'raw_capture_complete'), captured)
         self.assertEqual((captured['connections'], captured['initialized_connections']), (3, 2))
 
-    def test_verify_run_says_what_a_folder_without_a_result_needs(self):
+    def test_verify_run_refuses_a_folder_that_holds_no_event_run(self):
         code, report = self.command('verify-run', str(self.root.parent))
         self.assertEqual(code, 1)
-        self.assertRegex(report['error'], 'no result.json in .*still recording.*#recover-a-run.*pre-cleanup-2026-11')
+        self.assertRegex(report['error'], 'no event run in .*pre-cleanup-2026-11')
 
     def test_verify_run_names_the_tag_that_still_reads_a_retired_run(self):
         run_root = self.root.parent / 'retired'

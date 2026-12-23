@@ -19,7 +19,7 @@ from . import USER_AGENT
 from .binance_budget import Budget
 from .contracts import canonical,digest,strict_json,integer,_pairs
 from .journal import _publish_bytes, sync_directory
-from .rawrun import RawOwner,verified_records
+from .rawrun import RawOwner
 
 EVENT_SCHEMA='dc.event-streams/1'
 EVENT_PROFILE='minute-grid-events/1'
@@ -345,22 +345,38 @@ async def capture(config,*,session_factory,observer,clock_read=None,clock_wait=N
     return dict(root=str(root),**report)
 
 
-def verify(root,report,*,export=None):
-    root=Path(root);config=strict_json((root/'config.json').read_bytes());routes=capture_plans(config)
-    event_streams=config.get('event_streams', False)
-    if (report['schema']!=(EVENT_SCHEMA if event_streams else SELECTED_SCHEMA)
+def _count_differences(root,report,actual,topics_seen,unrequested):
+    """Compare the counts of a failed run with its records; return the differences that its end explains.
+
+    The recorder counts what it has saved, so the archive can hold more than it
+    counted. Only a connection is counted before its subscription is saved.
+    """
+    notes=[]
+    for name,stored in actual.items():
+        counted=report[name];difference=f'result.json counted {counted} {name}, and the archive holds {stored}'
+        if counted>stored+(unrequested if name=='connections' else 0):raise ValueError(f'records are missing in {root}: {difference}')
+        if counted!=stored:notes.append(difference)
+    if not topics_seen.issuperset(report['topics_seen']):raise ValueError(f'records are missing in {root}: result.json names more topics')
+    return notes
+
+
+def verify(run,*,export=None):
+    """Check the records of a run against its config and its own counts, and optionally export them."""
+    root,report,config=run.root,run.result,run.config;routes=capture_plans(config)
+    event_streams=config.get('event_streams', False);complete=run.ended=='clean'
+    if report is not None and (report['schema']!=(EVENT_SCHEMA if event_streams else SELECTED_SCHEMA)
             or report['profile']!=(EVENT_PROFILE if event_streams else SELECTED_PROFILE) or report['plans']!=routes
             or (report['venue'],report['environment'])!=(config['venue'],config['environment'])):
         raise ValueError('capture plan differs from config')
     by_route={p['id']:p for p in routes};states={};requests={};metadata_responses={}
     count=frames=byte_count=versions=rejected=throttled=connections=initialized=socket_events=0
-    topics_seen=set();ready=False;ended=False;first=None
+    topics_seen=set();ready=False;ended=False;first=last=None;controls=[];unknown=[];notes=list(run.notes)
     target=None if export is None else Path(export)
     staged=None if target is None else target.with_name('.dc-export-'+uuid.uuid4().hex)
     output=None if staged is None else staged.open('xb')
     try:
-        for record in verified_records(root,report):
-            count+=1
+        for record in run.records():
+            count+=1;last=record
             if output is not None:output.write(record.to_bytes()+b'\n')
             fields=strict_json(record.native_fields_json);connection=record.receipt.connection_id
             if record.channel=='um:exchange_info':
@@ -376,7 +392,7 @@ def verify(root,report,*,export=None):
                     metadata_responses[record.record_id]=record
                 continue
             if record.channel=='capture_control':
-                value=strict_json(record.body);event=value['event']
+                controls.append(record);value=strict_json(record.body);event=value['event']
                 if event=='metadata_version':
                     universe=value['universe'];source=metadata_responses.pop(universe['source']['record_id'],None)
                     if source is None or project(source,config['binance_symbols'],config['environment'],config['max_instruments'])!=universe:
@@ -408,21 +424,27 @@ def verify(root,report,*,export=None):
             elif record.kind=='ws_message':
                 frames+=1;byte_count+=len(record.body);state=states[connection];plan=by_route[state['route']]
                 if not state['requested'] or state['closed'] or fields.get('route')!=state['route']:raise ValueError('message outside live route')
-                value=_routing_json(record.body)
-                kind,topic=classify_message(value,plan)
+                try:
+                    value=_routing_json(record.body)
+                    kind,topic=classify_message(value,plan)
+                    if kind=='ack' and state['ack']:raise ValueError('invalid subscription ACK')
+                except ValueError as exc:
+                    if complete:raise
+                    unknown.append(str(exc));continue  # Such a message ends a run; its bytes are intact.
                 if kind=='rejected':
                     rejected+=1;throttled+=int(value.get('code') in (-1003,-1008))
                 elif kind=='ack':
-                    if state['ack']:raise ValueError('invalid subscription ACK')
                     state['ack']=True
                 elif kind=='event':
                     topics_seen.add(topic)
                     if state['ack']:state['seen'].add(topic)
         actual=dict(frames=frames,bytes=byte_count,metadata_versions=versions,rejected_subscriptions=rejected,
             throttled_subscriptions=throttled,connections=connections,initialized_connections=initialized,socket_events=socket_events)
-        if any(report[k]!=v for k,v in actual.items()) or report['topics_seen']!=sorted(topics_seen):raise ValueError('capture counters differ from raw')
-        complete=report['status']=='raw_capture_complete'
+        if unknown:notes.append(f'{len(unknown)} messages of an unknown kind are kept as they are; the first: {unknown[0]}')
+        if report is not None and not complete:
+            notes+=_count_differences(root,report,actual,topics_seen,sum(not state['requested'] for state in states.values()))
         if complete:
+            if any(report[k]!=v for k,v in actual.items()) or report['topics_seen']!=sorted(topics_seen):raise ValueError('capture counters differ from raw')
             if not ready or not ended or rejected or (not event_streams and first is None):
                 raise ValueError('complete capture lacks initialization/metadata or has rejected subscriptions')
             if event_streams and any(not state['closed'] for state in states.values()):
@@ -435,9 +457,13 @@ def verify(root,report,*,export=None):
             output.close()
             os.link(staged,target)  # Publish without replacing an existing export.
             sync_directory(target.parent)
-        return dict(archive_verified=True,records=count,ws_messages=frames,metadata_versions_verified=versions,
-            feed_plan_initialization_verified=complete,capture_status=report['status'],topics_seen=sorted(topics_seen),
+        result=dict(archive_verified=True,records=count,ws_messages=frames,metadata_versions_verified=versions,
+            feed_plan_initialization_verified=complete,capture_status='raw_capture_complete' if complete else run.ended,
+            topics_seen=sorted(topics_seen),
             liquidation_pushes_observed=any(t==LIQUIDATIONS or t.startswith('allLiquidation.') for t in topics_seen))
+        if not complete:
+            result.update(capture_error=run.error,notes=notes)
+        return result
     finally:
         if output is not None:
             try:output.close()

@@ -4,8 +4,7 @@ import os
 from pathlib import Path
 import time
 
-from . import RETIRED_TAG
-from .contracts import canonical, digest, strict_json
+from .contracts import canonical, digest
 from .journal import _publish_bytes
 from .segments import _mkdir
 from .writer import _lock
@@ -55,20 +54,10 @@ def _freeze_source(root):
 
 
 def verify_run(root, *, export=None):
-    """Read a committed event run afresh and optionally export its raw records."""
-    from .binance_capture import EVENT_SCHEMA, SELECTED_SCHEMA, verify
-    root = Path(root).resolve()
-    if not (root/'result.json').exists():
-        raise ValueError(f'no result.json in {root}: a run that is still recording has none yet, '
-            'a killed run needs docs/RUNNING.md#recover-a-run, '
-            f'and an older archive needs the tag {RETIRED_TAG}, see PLANS.md#read-an-older-archive')
-    report = strict_json((root/'result.json').read_bytes())
-    if report.get('schema') not in (EVENT_SCHEMA, SELECTED_SCHEMA):
-        raise ValueError(f"run schema {report.get('schema')} is retired; verify this run from a checkout of tag {RETIRED_TAG}")
-    if 'provenance' not in report:
-        raise ValueError(f"nothing was recorded, because the run failed at its start: {report.get('error')}; "
-            'remove the cause and start a new run, see docs/RUNNING.md#how-a-run-ends')
-    return verify(root, report, export=export)
+    """Read an event run afresh, however it ended, and optionally export its raw records."""
+    from .binance_capture import verify
+    from .runreader import read_run
+    return verify(read_run(root), export=export)
 
 
 async def run(config, *, session_factory=None, observer=observe, clock_read=None, clock_wait=None):
