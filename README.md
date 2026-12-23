@@ -1,126 +1,112 @@
 # Data Collector
 
-A raw-first market-data recorder for crypto options and perpetuals on Deribit, Binance and Bybit. It keeps each venue reply byte-for-byte with its send, receive and venue times, and records every missed minute or dropped connection as an explicit gap.
+A recorder of public crypto market data from Deribit, Bybit and Binance. It records what **cannot be downloaded later**: option prices, order books and liquidations. Anything a venue offers as history, such as most trades, price bars and funding, is left out.
 
-The goal is an archive of data **that has no free history**, recorded on one 1-minute grid shared by all three venues, plus three small event streams. Anything a venue already offers as history (trades, bars, funding, perp order books) is downloaded later and left out of live capture.
+It keeps every reply exactly as the venue sent it, with the time it arrived. When a minute or a connection is missed, it writes that down as a gap instead of hiding it.
 
-> **Status:** the shared minute grid and the three continuous event streams are runnable on `minute-grid`. See [PLANS.md](PLANS.md) for live evidence and acceptance status.
+> **Status, December 2026:** both parts passed a one-hour live test on 10 and 12 November 2026. The collector has not yet recorded a whole day, and it has not run on a server. It is not running now. [PLANS.md](PLANS.md) has the evidence.
 
-## What it captures
+## What it records
 
-Every minute at :00 UTC:
+**Minute grid.** At every full UTC minute, it records the state of all three venues:
 
 | Venue | Data |
 |---|---|
-| Deribit | ticker for every BTC/ETH option and dated future (WebSocket sampler, last value per instrument each minute), futures book summary, five indexes, DVOL, BTC/ETH perpetual ticker |
-| Bybit | option tickers per coin, order book (25 levels) for about 100 near-ATM short-dated options, BTC/ETH perp ticker |
-| Binance USDⓈ-M | order book (20 levels) and open interest for about 100 symbols |
+| Deribit | ticker of every BTC and ETH option and dated future, perpetual tickers, futures summary, five price indexes, DVOL (the volatility index) |
+| Bybit | tickers of all BTC and ETH options, order books of about 100 options near the money, perpetual tickers |
+| Binance futures | order book and open interest of about 100 symbols |
 
-Continuously, as event streams: Binance all-symbol liquidations, Bybit liquidations for the hedge perps, and Bybit option trades. Instrument metadata for all three venues is stored when it changes, Bybit risk-limit tiers on change, and Bybit option settlement once a day.
+**Event streams.** It records single events as they happen: liquidations on Binance and Bybit, and Bybit option trades.
 
-The reasons behind each choice, what is downloadable and what was dropped are in [docs/v2/COLLECTION_SCOPE.md](docs/v2/COLLECTION_SCOPE.md). Every feed that was looked at and left out, including the 100 ms streams, is listed with its reason in [docs/v2/FEEDS.md](docs/v2/FEEDS.md).
-
-## Measured results (100 ms path, historical)
-
-These numbers come from the superseded 100 ms v2 capture. From a one-hour Deribit options run on an Ubuntu 24.04 VM (6 vCPU, 6 GiB):
-
-| Metric | Value |
-|---|---:|
-| Instruments / channels | 2,800 options / 8,400 channels across 4 worker processes |
-| WebSocket messages | 10,993,156 (all records passed `verify-run`) |
-| Native payload | 7.15 GB per hour, about 160 GiB per day |
-| Compressed archive | 2.76 GB per hour, about 62 GiB per day |
-| Peak memory / CPU | 481 MiB summed RSS, about 4 of 6 vCPUs |
-| Faults handled | 3 server heartbeat closes, 94 failed DNS lookups; every worker reconnected and re-initialized, with each gap recorded |
-
-A separate ten-minute run spanning the 08:00 UTC Deribit expiry passed verification across 13 universe versions: 118 expired options retired, new listings subscribed, and zero rejected subscriptions. Full numbers are in the [archived plan](docs/v2/history/PLANS_2026-11-08.md).
+It also stores the venues' instrument lists and Bybit's risk limits when they change, and Bybit's option settlement prices once a day. The [collection scope](docs/COLLECTION_SCOPE.md) gives the reason for each choice, and [Feeds](docs/FEEDS.md) lists what was left out.
 
 ## How it works
 
-This describes the v2 WebSocket capture, which carries the event streams. The minute grid uses its own REST transport and archive.
+The two parts are separate programs. Each has its own data folder.
 
 ```mermaid
-flowchart LR
-    subgraph Venues
-        D[Deribit WS]
-        B[Binance WS]
-        Y[Bybit WS]
+flowchart TB
+    subgraph GRID["Minute grid: minute-capture"]
+        direction LR
+        W["Deribit WebSocket<br/>last ticker of each option<br/>and dated future"] --> M
+        R["Requests at :00 UTC<br/>Deribit, Bybit, Binance"] --> M["Minute folder<br/>raw replies and an index<br/>of every request"]
+        M --> H["Hourly journal"]
+        H --> D["Sealed day<br/>one compressed file<br/>and its checksums"]
+        D --> RD["minute-read"]
     end
-    D & B & Y --> A[Venue adapters<br/>subscribe, ACK, reconnect]
-    R[REST discovery +<br/>lifecycle stream] --> U[Option universe<br/>versioned, append-only]
-    U --> A
-    A --> L[Serialized lane<br/>one per venue]
-    L --> W[Write-ahead log<br/>fsync before ack]
-    W --> S[Immutable gzip segments<br/>manifest = commit]
-    S --> V[verify-run<br/>coverage + replay check]
-    V --> E[Lossless JSONL export]
+    subgraph EVENTS["Event streams: capture, one per venue"]
+        direction LR
+        B["Binance<br/>liquidations"] --> L["Write-ahead log<br/>saved to disk first"]
+        Y["Bybit<br/>liquidations and<br/>option trades"] --> L
+        L --> S["Compressed segments<br/>with checksums"]
+        S --> V["verify-run<br/>check and export"]
+    end
+    GRID ~~~ EVENTS
 ```
 
-Design decisions worth knowing:
-
-- **Exact bytes, never re-encoded.** Each record keeps the original message bytes inside a versioned envelope (`dc.raw/2`) with receive time, monotonic clock, connection ID, sequence number and config hash. Prices stay as the venue's own strings, so nothing is lost to float conversion.
-- **Durable before acknowledged.** A single writer owns a framed write-ahead log and fsyncs before a record counts as captured. A crash leaves the log on disk; [recovery](docs/v2/RUNNING.md#recover-a-killed-run) keeps the damaged tail for inspection and seals the good prefix. The next capture is a new run with its own ID, so no gap is hidden.
-- **Gaps are data.** Disconnects, reconnects, rejected subscriptions, clock problems and writer failures become `control` records. `verify-run` accepts a gap as closed only after the subscription ACK of the new connection.
-- **The universe follows listings.** Deribit lists new expiries at 08:00 UTC and adds strikes during the day. Each universe change is stored as a new version; under the 1-minute scope the Deribit sampler subscribes new listings from stored metadata and retires expired options at 08:00 UTC.
-- **Clock honesty.** Receive timestamps are never adjusted. Clock offset and uncertainty are sampled from chrony and recorded beside the data, so later analysis can judge time quality.
+- **Exact bytes.** Prices are stored as the venue wrote them, so no digit is lost.
+- **Saved before counted.** Data counts as recorded only once it is on the disk. After a crash, everything counted can still be read.
+- **Gaps are data.** Each minute lists every request it should have made and how it ended: `ok`, `error`, `timeout` or `missed`. While the program runs, each lost connection is recorded with its start and end. Gaps are never filled in later.
+- **Checksums everywhere.** A checksum is a fingerprint of a file. Reading compares it first, so damaged data is noticed.
 
 ## Quick start
 
-Requires Python 3.12. No API keys are needed; every feed is public.
+You need Python 3.12. Every feed is public, so no API key is needed.
 
 ```sh
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.lock
-.venv/bin/python -W error -m unittest discover -s tests
+.venv/bin/python -m unittest discover -s tests
 ```
 
-Check a configuration (this works on macOS):
+The tests take about two minutes and never contact an exchange.
 
-```sh
-.venv/bin/python -m data_collector config-check --config config/bybit-events.toml
-```
-
-Live capture runs on Linux with chrony. Start the minute collector with its own fresh data root.
+Record one minute and read it back. Replace the time with the minute of your run, in UTC:
 
 ```sh
 .venv/bin/python -m data_collector minute-capture --data-root data/minute-grid --minutes 1
+.venv/bin/python -m data_collector minute-read --data-root data/minute-grid --slot 2026-11-08T07:21:00Z
 ```
 
-For the continuous event streams, copy
-`config/binance-events.toml` or `config/bybit-events.toml` to `my-events.toml`
-and set a fresh `data_root`. Start `capture` directly with the copied config
-and use the printed run directory as `RUN_ROOT`.
+Record events. This part needs Linux with chrony, a program that keeps the clock right:
 
 ```sh
-.venv/bin/python -m data_collector capture --config my-events.toml
-.venv/bin/python -m data_collector verify-run RUN_ROOT --export out.jsonl
+.venv/bin/python -m data_collector capture --config config/bybit-events.toml
+.venv/bin/python -m data_collector verify-run RUN_ROOT
 ```
 
-[docs/v2/RUNNING.md](docs/v2/RUNNING.md) covers the minute grid, the event configs, disk requirements and running in a Lima VM.
+Press Ctrl-C to stop. `RUN_ROOT` is the folder that `capture` prints at the end.
 
-## Repository layout
+## Before a long run
 
-| Path | Contents |
+- An event run stops by itself after about 7 days, after 127 connection attempts, or when the network is down for about an hour (Bybit) or two (Binance). Nothing starts it again.
+- A run that was killed, or that reached the 7 days, needs a [recovery step](docs/RUNNING.md#recover-a-run) before you can read it.
+- The disk fills by about 4 to 5 GB a day, more when more options are listed. Deleting old minutes needs the recorder stopped, and the minutes missed meanwhile become gaps.
+
+[Running](docs/RUNNING.md) explains each of these.
+
+## Documents
+
+| Document | What it answers |
 |---|---|
-| `data_collector/` | the minute grid, event-stream capture, write-ahead log, segment publisher and verification (about 6,000 lines) |
-| `tests/` | `unittest` suites using synthetic fixtures and recorded venue replies (about 5,000 lines) |
-| `config/` | the Binance and Bybit event-stream configs |
-| `experiments/` | bounded live probes and research notebooks |
+| [Running](docs/RUNNING.md) | how to start, stop, check and recover |
+| [Specification](SPEC.md) | what each file means and what is guaranteed |
+| [Collection scope](docs/COLLECTION_SCOPE.md) | what is recorded, and why |
+| [Feeds](docs/FEEDS.md) | where each feed comes from, venue limits, what was left out |
+| [Acceptance](docs/ACCEPTANCE.md) | what must pass before it runs unattended |
+| [Plans](PLANS.md) | what has been observed, what is next |
+| [Glossary](GLOSSARY.md) and [ADR 0001](docs/adr/0001-minute-grid-instead-of-continuous-books.md) | the project's words, and why it records minutes and not every order-book change |
+| [Data for options research](docs/RESEARCH_DATA_SUFFICIENCY.md), [feasibility](docs/RESEARCH_FEASIBILITY.md), [decision](docs/RESEARCH_DECISION.md) | research from October 2026 on which data an options study needs |
+| [Deribit API experiments](docs/EXPERIMENT_REPORT.md) | measurements from October 2026, in Thai |
 
-## Documentation
+## Folders
 
-- [SPEC.md](SPEC.md): v2 contracts for record formats, ordering, gaps and adapters
-- [docs/v2/COLLECTION_SCOPE.md](docs/v2/COLLECTION_SCOPE.md): what is recorded, at what cadence, and why
-- [docs/v2/FEEDS.md](docs/v2/FEEDS.md): feed catalogue and per-venue limits
-- [docs/v2/RUNNING.md](docs/v2/RUNNING.md): how to run and verify a capture
-- [docs/v2/ACCEPTANCE.md](docs/v2/ACCEPTANCE.md): production acceptance gates
-- [docs/v2/SNAPSHOTS.md](docs/v2/SNAPSHOTS.md): snapshot, replay and validity-correction rules
-- [PLANS.md](PLANS.md): current status and measured evidence. The [history directory](docs/v2/history/) holds earlier scope and run records
-- The original Deribit REST program and the reader for its archives are at the tag `pre-cleanup-2026-11`
-- Research: [docs/RESEARCH_DATA_SUFFICIENCY.md](docs/RESEARCH_DATA_SUFFICIENCY.md), [docs/EXPERIMENT_REPORT.md](docs/EXPERIMENT_REPORT.md)
+| Folder | Contents |
+|---|---|
+| `data_collector/` | the program, about 6,000 lines |
+| `tests/` | the tests, with recorded venue replies |
+| `config/` | one config per event-stream venue |
+| `experiments/` | research notebooks and earlier probes |
+| `data/` | recordings; never committed |
 
-## Roadmap
-
-1. Verify the combined profile across 08:00 UTC on `minute-grid`. See [GitHub issue #1](https://github.com/KengThanabadee/data-collector/issues/1) for the spec and tickets.
-2. Choose a VPS (decided last), then deploy with offsite backup.
-3. Add derived layers when a research use needs them.
+The repository once held two earlier designs: a Deribit-only program and a recorder of every order-book change. Both were removed in December 2026. Their code, documents and readers are at the tag `pre-cleanup-2026-11`.

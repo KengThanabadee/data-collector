@@ -1,8 +1,8 @@
 # การทดลอง Deribit collector
 
-โค้ดในโฟลเดอร์นี้ใช้ทดสอบสมมติฐานก่อนทำ collector สำหรับ VPS ยังไม่ได้ติดตั้ง service หรือเปิดเก็บข้อมูลต่อเนื่อง
+เอกสารนี้อธิบายการทดลองเดือนตุลาคม 2026 ที่ทำก่อนสร้าง Data Collector ตัวปัจจุบัน วิธีรัน collector อยู่ใน [docs/RUNNING.md](../docs/RUNNING.md) ส่วนไฟล์ `research_*` เป็นงานวิจัย options และ `cryptofeed_probe.py` อธิบายไว้ใน [ผลประเมิน Cryptofeed](../docs/CRYPTOFEED_EVALUATION.md)
 
-ใช้เฉพาะ Python standard library (ทดลองบน Python 3.9.6 ของเครื่องนี้; เป้าหมาย production ยังเป็น Python 3.12) ไม่มี API key หรือ private/trading endpoints
+ใช้เฉพาะ Python standard library (ทดลองบน Python 3.9.6 ของเครื่องนี้) ไม่มี API key หรือ private/trading endpoints
 
 ## การทดลอง
 
@@ -38,4 +38,4 @@ python3 experiments/summarize_probe.py --live experiments/results/my-live-run --
 - สอง full sweeps บน local ไม่ใช่ 24-hour soak test และไม่รับรองโควตาหรือความเร็วจาก VPS IP
 - SIGKILL tests พิสูจน์การกู้หลัง process crash ภายใต้ไฟล์ที่ fsync แล้ว ไม่ใช่การทดสอบตัดไฟเครื่องจริง
 
-Raw results ถูก ignore จาก Git เพื่อไม่ให้ commit ข้อมูลทดลองจำนวนมากโดยอัตโนมัติ รายงานสรุปและ spec เก็บแยกในโปรเจกต์
+Raw results ถูก ignore จาก Git เพื่อไม่ให้ commit ข้อมูลทดลองจำนวนมากโดยอัตโนมัติ รายงานสรุปอยู่ใน [docs/EXPERIMENT_REPORT.md](../docs/EXPERIMENT_REPORT.md)
