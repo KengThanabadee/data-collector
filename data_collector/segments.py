@@ -6,7 +6,6 @@ import gzip
 import hashlib
 import os
 from pathlib import Path
-import re
 import uuid
 
 from .contracts import RawRecord, VENUES, canonical, digest, integer, sha256, strict_json, text

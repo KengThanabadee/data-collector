@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import redirect_stdout
+from decimal import Decimal
 import io
 import json
 from pathlib import Path
@@ -13,6 +14,7 @@ from data_collector.cli import main
 from data_collector.minute import capture_minutes, read_minute, read_ticker_samples
 from data_collector.minute_tickers import Instrument, TickerSampler, read_deribit_metadata, read_deribit_metadata_failures
 from data_collector.minute_config import Config
+from data_collector.minute_native import native_json
 from data_collector.minute_files import body_bytes, dumps, read_json, write_json
 from tests.helpers import DERIBIT_MINUTE_REPLIES as REPLIES
 
@@ -23,6 +25,17 @@ FUTURE = "BTC-13NOV26"
 QUIET = "ETH-13NOV26-1800-C"
 NEW = "BTC-13NOV26-65000-C"
 FIRST_SLOT = 1794124740
+
+
+class NativeJsonTests(unittest.TestCase):
+    def test_metadata_keeps_exact_decimals_and_rejects_ambiguous_replies(self):
+        self.assertEqual(native_json(b'{"p":0.12345678901234567890123456789}')["p"],
+                         Decimal("0.12345678901234567890123456789"))
+        for body in (b'{"u":1,"u":2}', b'{"p":NaN}', b'{"p":1e999999}', b'{"u":' + b"1" * 129 + b"}", b"[]", b"\xff"):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                native_json(body)
+        with self.assertRaises(ValueError):
+            native_json(b"{}", max_bytes=1)
 
 
 class TickerMinuteTests(unittest.IsolatedAsyncioTestCase):

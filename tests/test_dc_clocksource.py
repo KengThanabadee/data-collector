@@ -24,7 +24,7 @@ class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
     async def wait(self,deadline):self.mono[0]=deadline
     async def read(self,*args):return 0,tracking(self.observe()[0]),b''
     async def setup_sampler(self,**kwargs):
-        lane,_=self.lane(clock_policy=self.clock_policy());self.start(lane)
+        lane,_=self.lane();self.start(lane)
         sampler=ChronyClockSampler(lane,read=kwargs.pop('read',self.read),wait_until=kwargs.pop('wait_until',self.wait),**kwargs)
         self.addCleanup(sampler.stop)
         return lane,sampler
@@ -63,7 +63,7 @@ class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
         emergency=Journal(root/'emergency.wal',venue='deribit',environment='production',create=True)
         self.addCleanup(emergency.close)
         lane=ArchiveLane(writer,ByteQueue(),emergency_writer=emergency,observe=self.observe,
-            clock_policy=DEFAULT_POLICY,clock_max_assessments=None,max_connections=4)
+            clock_policy=DEFAULT_POLICY,max_connections=4)
         raw=asyncio.create_task(lane.run())
         baseline=None
         owned_trace=not tracemalloc.is_tracing()
@@ -88,7 +88,6 @@ class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
             result=await task
             self.assertEqual(result['samples'],10002)
             self.assertEqual(lane._clock.pin.count,10002)
-            self.assertEqual(lane._clock.prior_anchors,())
             self.assertTrue(sampler.last_ack.assessment.aligned)
             self.assertLessEqual(len(writer.state.positions),4)
         finally:
@@ -165,6 +164,7 @@ class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
         lane,sampler=await self.setup_sampler(max_samples=3,wait_until=early)
         with self.assertRaisesRegex(ValueError,'timer woke early'):await sampler.run()
         self.assertFalse(lane.health()['accepting'])
+        self.assertEqual(lane.health()['venue_failure'],'snapshot_schedule_clock_invalid')
 
     def test_tracking_schema_staleness_local_reference_leaps_and_rounding(self):
         utc=self.utc

@@ -1,7 +1,7 @@
 """Lossless native JSON and the Deribit instrument request for the minute ticker sampler."""
+from decimal import Decimal, InvalidOperation
 import json
 
-from .books import decimal_value
 from .contracts import integer
 
 METHOD = 'public/get_instruments'
@@ -14,6 +14,20 @@ def _pairs(items):
         if name in result:
             raise ValueError('duplicate native JSON key')
         result[name] = value
+    return result
+
+
+def decimal_value(value):
+    # Adapters parse native JSON decimals losslessly; accepting a float here would
+    # silently inherit an already rounded exchange price or quantity.
+    if not isinstance(value, str) or not value or len(value) > 128:
+        raise ValueError("bounded decimal string required")
+    try:
+        result = Decimal(value)
+    except InvalidOperation as exc:
+        raise ValueError("invalid decimal") from exc
+    if not result.is_finite() or abs(result.as_tuple().exponent) > 100 or abs(result.adjusted()) > 100:
+        raise ValueError("decimal outside configured numeric domain")
     return result
 
 

@@ -3,12 +3,14 @@
 Test modules import shared fixtures from here only, never from each other.
 """
 import asyncio
-from dataclasses import replace
+from contextlib import contextmanager
 from decimal import Decimal
 import json
 from pathlib import Path
 import tempfile
+import threading
 import time
+from unittest.mock import patch
 
 import aiohttp
 
@@ -18,7 +20,6 @@ from data_collector.contracts import InstrumentKey, Provenance, RawRecord, Recei
 from data_collector.journal import Journal, JournalLimits
 from data_collector.lane import ArchiveLane, PENDING_CLOCK_EPOCH
 from data_collector.queues import ByteQueue, QueueLimits
-from data_collector.replay import ReplayLimits
 from data_collector.segments import SegmentLimits, iter_segment_records
 from data_collector.writer import SessionWriter
 from data_collector.minute_files import body_fields, utc
@@ -76,6 +77,12 @@ def tracking(utc,**changes):
     return (','.join(fields)+'\n').encode()
 
 
+def liquidation_push(number, size=0):
+    """Synthetic Binance liquidation push, padded to at least `size` bytes to fill segments."""
+    return canonical(dict(stream='!forceOrder@arr',
+        data=dict(e='forceOrder', E=number, o=dict(s='BTCUSDT', padding='x'*size))))
+
+
 class Socket:
     """Fake websocket that queues pushed frames; its session answers what is sent."""
     def __init__(self):
@@ -88,9 +95,9 @@ class Socket:
 
 
 class BinanceEventSession:
-    """Fake Binance public session that acknowledges and pushes the recorded liquidation."""
+    """Fake Binance public session that acknowledges and pushes the recorded liquidation, then `pushes`."""
     def __init__(self):
-        self.sockets=[];self.reject=False;self.quiet=False
+        self.sockets=[];self.reject=False;self.quiet=False;self.pushes=()
     async def __aenter__(self):return self
     async def __aexit__(self,*args):pass
     async def ws_connect(self,url,**kwargs):
@@ -102,6 +109,7 @@ class BinanceEventSession:
             socket.put(BINANCE_EVENTS['samples']['ack'].encode())
             for topic in () if self.quiet else value['params']:
                 socket.put(BINANCE_EVENTS['samples'][topic].encode())
+            for push in self.pushes:socket.put(push)
         socket.send_str=send
         return socket
 
@@ -183,7 +191,7 @@ class LaneHarness:
     def observe(self):
         return self.utc+self.mono[0]-1000,self.mono[0],'epoch'
 
-    def lane(self, *, venue='deribit', queue=None, observe=None, max_connections=4,clock_policy=None,cutoffs=False,snapshot_limits=None):
+    def lane(self, *, venue='deribit', queue=None, observe=None, max_connections=4):
         self.counter += 1
         root = self.root/str(self.counter)
         provenance = Provenance('a'*64,'b'*64,'c'*64)
@@ -196,9 +204,7 @@ class LaneHarness:
                             limits=JournalLimits(max_record_bytes=131072))
         q = queue or ByteQueue(QueueLimits(max_bytes=131072,max_items=8,max_item_bytes=32768),now_ns=lambda:self.mono[0])
         lane = ArchiveLane(writer,q,emergency_writer=emergency,observe=observe or self.observe,max_connections=max_connections,
-                           clock_policy=clock_policy,cutoff_scope='capture' if cutoffs else None,
-                           cutoff_ledger_id='ledger' if cutoffs else None,
-                           snapshot_limits=ReplayLimits() if snapshot_limits is None else snapshot_limits)
+                           clock_policy=self.clock_policy())
         lane.test_task = None
         self.addCleanup(writer.abort); self.addCleanup(emergency.close)
         async def cleanup():
@@ -209,11 +215,11 @@ class LaneHarness:
         self.addAsyncCleanup(cleanup)
         return lane,emergency_path
 
-    def record(self, lane, seq=0, *, connection='connection', body=None):
-        record = raw(seq, **({'body':body} if body is not None else {}))
-        stamp = self.observe()
-        return replace(record,venue=lane.identity['venue'],instrument=key(venue=lane.identity['venue']),
-            receipt=Receipt('capture','process',connection,seq,*stamp))
+    def received(self, lane, seq=0, *, connection='connection', **changes):
+        """A raw record as the event capture admits it: exact receipt clocks, epoch still pending."""
+        utc,mono,_ = self.observe()
+        return raw(seq,venue=lane.identity['venue'],instrument=key(venue=lane.identity['venue']),
+            receipt=Receipt('capture','process',connection,seq,utc,mono,PENDING_CLOCK_EPOCH),**changes)
 
     def start(self, lane):
         task = asyncio.create_task(lane.run()); lane.test_task=task
@@ -238,11 +244,21 @@ class LaneHarness:
         return replay_clock(self.records(lane),venue=lane.identity['venue'],environment='production',capture_id='capture',
             process_session_id='process',provenance=lane.provenance,policy=self.clock_policy(),expected_pin=lane._clock.pin)
 
-    def clock_check(self,lane,**kwargs):
-        utc,mono,_=self.observe()
-        return lane.submit_clock_check(utc_ns=kwargs.get('utc_ns',utc),monotonic_ns=kwargs.get('monotonic_ns',mono),
-                                       boot_id=kwargs.get('boot_id','boot'))
+    async def measured(self, lane):
+        """Start the lane and commit its first clock sample, as a run does before any capture."""
+        self.start(lane)
+        return await asyncio.wait_for(lane.submit_clock(*self.clock_request(lane)),5)
 
-    def received(self,lane,seq=0):
-        record=self.record(lane,seq)
-        return replace(record,receipt=replace(record.receipt,clock_epoch=PENDING_CLOCK_EPOCH))
+    @contextmanager
+    def held(self, lane, method='append_batch', when=lambda value:True):
+        """Hold matching disk writes; yields (entered, release) events."""
+        entered,release = threading.Event(),threading.Event()
+        self.addCleanup(release.set)
+        original = getattr(lane.writer,method)
+        def gated(value):
+            if when(value):
+                entered.set()
+                if not release.wait(3):raise OSError('test gate timeout')
+            return original(value)
+        with patch.object(lane.writer,method,side_effect=gated):
+            yield entered,release
