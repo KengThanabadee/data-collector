@@ -47,7 +47,7 @@ class EventRuns(AppHarness):
 class BinanceEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         super().setUp()
-        self.config = replace(load(CONFIG / 'v2-binance.toml'), data_root=self.root, duration_seconds=1)
+        self.config = replace(load(CONFIG / 'binance-events.toml'), data_root=self.root, duration_seconds=1)
         self.session = BinanceEventSession()
 
     async def test_ready_after_the_ack_alone_and_a_changed_plan_fails_verification(self):
@@ -128,7 +128,7 @@ class BinanceEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
 
 class BybitEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
     async def test_operator_stop_drains_and_completes_an_unbounded_run(self):
-        self.config = replace(load(CONFIG / 'v2-bybit-options.toml'), data_root=self.root)
+        self.config = replace(load(CONFIG / 'bybit-events.toml'), data_root=self.root)
         self.assertEqual(self.config.duration_seconds, 0)
         self.session = BybitSession()
         with patch('data_collector.binance_capture.PING_SECONDS', .1):
@@ -148,7 +148,7 @@ class BybitEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
             self.assertEqual(session.headers['User-Agent'], 'data-collector/0.2.0')
 
     async def test_shipped_profile_archives_liquidation_and_option_trade_routes(self):
-        shipped = load(CONFIG / 'v2-bybit-options.toml')
+        shipped = load(CONFIG / 'bybit-events.toml')
         self.config = replace(shipped, data_root=self.root, duration_seconds=1)
         self.session = BybitSession()
         result = await asyncio.wait_for(self.capture(), 10)
@@ -173,7 +173,7 @@ class BybitEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(verified['topics_seen'], ['allLiquidation.ETHUSDT', 'publicTrade.BTC'])
 
     async def test_incomplete_option_ack_fails_with_raw_prefix_verifiable(self):
-        shipped = load(CONFIG / 'v2-bybit-options.toml')
+        shipped = load(CONFIG / 'bybit-events.toml')
         self.config = replace(shipped, data_root=self.root)
         self.session = BybitSession()
         self.session.option_ack_topics = ['publicTrade.BTC']
@@ -186,7 +186,7 @@ class BybitEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
         self.assertIn(OPTION_TRADE, [record.body for record in self.records(result) if record.kind == 'ws_message'])
 
     async def test_failed_verification_leaves_no_export_and_retains_the_native_burst(self):
-        shipped = load(CONFIG / 'v2-bybit-options.toml')
+        shipped = load(CONFIG / 'bybit-events.toml')
         self.config = replace(shipped, data_root=self.root)
         self.session = BybitSession()
         self.session.linear_control = b'{"op":"heartbeat","success":true,"conn_id":"linear-test"}'
@@ -203,7 +203,7 @@ class BybitEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(export.parent.iterdir()), before)
 
     async def test_transport_loss_retains_received_payload_and_reopens_configured_route(self):
-        shipped = load(CONFIG / 'v2-bybit-options.toml')
+        shipped = load(CONFIG / 'bybit-events.toml')
         self.config = replace(shipped, data_root=self.root, duration_seconds=3,
             bybit_liquidation_symbols=('ETHUSDT',))
         self.session = BybitSession()

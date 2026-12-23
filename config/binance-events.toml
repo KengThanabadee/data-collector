@@ -1,8 +1,9 @@
+# Binance all-market liquidation event stream.
 [data_collector]
 schema = "dc.config/2"
 venue = "binance"
 environment = "production"
-data_root = "../data/v2/binance-events"
+data_root = "../data/events/binance"
 capture_mode = "raw"
 event_streams = true
 raw_processes = 1

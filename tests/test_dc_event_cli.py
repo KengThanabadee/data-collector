@@ -14,8 +14,8 @@ from tests.helpers import (CONFIG, BINANCE_EVENTS, BYBIT_LIQUIDATION, BYBIT_OPTI
     BinanceEventSession, BybitEventSession)
 
 
-BINANCE = CONFIG / 'v2-binance.toml'
-BYBIT = CONFIG / 'v2-bybit-options.toml'
+BINANCE = CONFIG / 'binance-events.toml'
+BYBIT = CONFIG / 'bybit-events.toml'
 
 
 class EventCommandTests(AppHarness, unittest.TestCase):
@@ -33,7 +33,7 @@ class EventCommandTests(AppHarness, unittest.TestCase):
         self.assertEqual(report['config']['environment'], 'production')
         self.assertTrue(report['config']['event_streams'])
         self.assertEqual(report['config']['capture_mode'], 'raw')
-        self.assertEqual(report['config']['data_root'], str((CONFIG.parent / 'data/v2/binance-events').resolve()))
+        self.assertEqual(report['config']['data_root'], str((CONFIG.parent / 'data/events/binance').resolve()))
 
     def test_capture_and_verify_run_archive_the_recorded_binance_liquidations(self):
         self.session = BinanceEventSession()
@@ -59,7 +59,7 @@ class EventCommandTests(AppHarness, unittest.TestCase):
         self.assertEqual(report['config']['environment'], 'production')
         self.assertTrue(report['config']['event_streams'])
         self.assertEqual(report['config']['bybit_liquidation_symbols'], ['BTCUSDT', 'ETHUSDT'])
-        self.assertEqual(report['config']['data_root'], str((CONFIG.parent / 'data/v2/bybit-events').resolve()))
+        self.assertEqual(report['config']['data_root'], str((CONFIG.parent / 'data/events/bybit').resolve()))
 
     def test_capture_and_verify_run_archive_the_recorded_bybit_liquidations_and_option_trades(self):
         self.session = BybitEventSession()

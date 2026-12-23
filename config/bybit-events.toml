@@ -4,7 +4,7 @@
 schema = "dc.config/2"
 venue = "bybit"
 environment = "production"
-data_root = "../data/v2/bybit-events"
+data_root = "../data/events/bybit"
 capture_mode = "raw"
 event_streams = true
 bybit_liquidation_symbols = ["BTCUSDT", "ETHUSDT"]
