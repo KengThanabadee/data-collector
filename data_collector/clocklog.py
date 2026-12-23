@@ -2,8 +2,7 @@
 
 Serialized owner API over Journal/SessionWriter. Replaying the complete bounded
 log verifies the original measurement envelopes and recomputes every assessment.
-This does not fetch OS/NTP measurements, resume a crashed process identity, or
-apply clock invalidations to the separate correction ledger.
+This does not fetch OS/NTP measurements or resume a crashed process identity.
 """
 from copy import deepcopy
 from dataclasses import asdict, dataclass

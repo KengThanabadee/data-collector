@@ -2,7 +2,7 @@
 
 The caller supplies measured reference offset/uncertainty and its evidence hash.
 This is not an NTP client. Persist each returned assessment as a raw control before
-using its anchor, and route invalidated epochs to the durable correction ledger.
+using its anchor.
 Receipt UTC values are never adjusted by the measured offset.
 """
 from dataclasses import dataclass, replace

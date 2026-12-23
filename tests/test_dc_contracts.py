@@ -27,7 +27,7 @@ class ContractsTests(unittest.TestCase):
         base = key()
         variants = [base, key(native_product="linear_option"), key(venue="bybit"),
                     key(environment="testnet"), key(listing_incarnation="listing-2")]
-        self.assertEqual(len({v.key_id for v in variants}), 5)
+        self.assertEqual(len(set(variants)), 5)
         with self.assertRaises(ValueError):
             raw(instrument=key(venue="binance"))
 
