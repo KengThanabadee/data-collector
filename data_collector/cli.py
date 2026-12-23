@@ -1,4 +1,4 @@
-"""Bounded v2 capture and independent committed-archive verification."""
+"""Command line of the minute grid and the event streams."""
 import argparse
 import asyncio
 import json
@@ -19,9 +19,10 @@ from .minute_tickers import WS_URLS, read_deribit_retirements
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='data-collector')
     commands = parser.add_subparsers(dest='command',required=True)
-    for name in ('config-check','discover','capture'):
-        commands.add_parser(name).add_argument('--config',required=True)
-    check = commands.add_parser('verify-run')
+    for name, help_text in (('config-check', 'show the effective event-stream config without contacting a venue'),
+                            ('capture', 'capture the Binance or Bybit event streams of a config')):
+        commands.add_parser(name, help=help_text).add_argument('--config', required=True)
+    check = commands.add_parser('verify-run', help='verify an event-stream run and optionally export its raw records')
     check.add_argument('root')
     check.add_argument('--export',help='create a new lossless raw-envelope JSONL file')
     minute_capture = commands.add_parser('minute-capture', help='capture the shared market-data minute grid')
@@ -57,8 +58,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command=='verify-run':
-            result = verify_run(args.root,export=args.export)
-            code = 0 if result.get('book_replay_equal',result['archive_verified']) else 1
+            result, code = verify_run(args.root,export=args.export), 0
         elif args.command == 'minute-capture':
             config = RestConfig(data_root=args.data_root.expanduser().resolve(), environment=args.environment, attempts=1)
             ticker_url = None if args.rest_only else WS_URLS[args.environment]
@@ -101,7 +101,7 @@ def main(argv=None):
                 result = dict(config_sha256=config.config_sha256,config=json.loads(config.to_bytes()))
                 code = 0
             else:
-                result = asyncio.run(run(config,discover_only=args.command=='discover'))
+                result = asyncio.run(run(config))
                 code = 1 if result['status']=='failed' else 0
         print(json.dumps(result,ensure_ascii=False,indent=2))
         return code

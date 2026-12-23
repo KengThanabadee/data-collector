@@ -9,9 +9,9 @@ from unittest.mock import patch
 import aiohttp
 
 from data_collector.app import _bind_root, run, verify_run
+from data_collector.binance_capture import event_session
 from data_collector.config import load
 from data_collector.contracts import canonical, strict_json
-from data_collector.discovery import discovery_session
 from data_collector.rawrun import RawOwner
 from data_collector.segments import iter_segment_records
 from tests.helpers import (CONFIG, AppHarness, BINANCE_EVENTS, BinanceEventSession, BybitEventSession as BybitSession,
@@ -144,7 +144,7 @@ class BybitEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(verify_run(result['root'])['feed_plan_initialization_verified'])
 
     async def test_event_connections_name_the_collector(self):
-        async with discovery_session() as session:
+        async with event_session() as session:
             self.assertEqual(session.headers['User-Agent'], 'data-collector/0.2.0')
 
     async def test_shipped_profile_archives_liquidation_and_option_trade_routes(self):

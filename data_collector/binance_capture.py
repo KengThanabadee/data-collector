@@ -1,5 +1,11 @@
-"""Selected WebSocket events and the historical Binance top-20 profile."""
+"""Capture and verify the Binance and Bybit event streams.
+
+verify() also reads runs of the retired Binance top-20 profile, whose plans
+hold more topics and whose archive holds exchangeInfo replies.
+"""
 import asyncio
+from decimal import Decimal
+import json
 import os
 from pathlib import Path
 import random
@@ -9,25 +15,63 @@ import uuid
 
 import aiohttp
 
-from .binance import ENDPOINTS,fetch,_native_values
+from . import USER_AGENT
 from .binance_budget import Budget
-from .bybit_options import IDLE_SECONDS, PING_SECONDS, TRADES, route as bybit_option_route
-from .contracts import canonical,digest,strict_json,integer
-from .continuous import _routing_json
+from .contracts import canonical,digest,strict_json,integer,_pairs
 from .journal import _publish_bytes, sync_directory
 from .rawrun import RawOwner,verified_records
 
-PROFILE='binance-um-top20/1'
+EVENT_SCHEMA='dc.event-streams/1'
 EVENT_PROFILE='minute-grid-events/1'
+SELECTED_SCHEMA='dc.binance-selected/1'
+SELECTED_PROFILE='binance-um-top20/1'
+EXCHANGE_INFO='https://fapi.binance.com/fapi/v1/exchangeInfo'
 LIQUIDATIONS='!forceOrder@arr'
-METADATA_INTERVAL_SECONDS=60
+TRADES=('publicTrade.BTC','publicTrade.ETH')
+PING_SECONDS=20
+IDLE_SECONDS=30
+
+
+def event_session():
+    """Public WebSocket session; callers close it with async with.
+
+    aiohttp 3.14.5 retries idempotent requests internally by default. Its pinned private
+    switch is deliberately disabled and requalification is required on upgrade.
+    """
+    if aiohttp.__version__!='3.14.5':raise ValueError('qualify event transport for installed aiohttp')
+    session=aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(),trust_env=False,raise_for_status=False,
+        headers={'User-Agent':USER_AGENT})
+    session._retry_connection=False
+    return session
+
+
+def _routing_json(body):
+    """Classify opaque raw bytes without constructing/pricing Decimal values.
+
+    Decimal lexemes stay strings only in this transient routing view. The
+    original body is archived first and is never serialized from this view.
+    Duplicate keys, nonfinite constants and non-object messages fail closed.
+    """
+    if type(body) is not bytes or len(body)>2*1024*1024:
+        raise ValueError('native message byte bound')
+    def invalid(value):raise ValueError('nonfinite native JSON number')
+    try:value=json.loads(body,parse_float=str,parse_constant=invalid,object_pairs_hook=_pairs)
+    except (UnicodeError,RecursionError) as exc:raise ValueError('invalid native JSON') from exc
+    if not isinstance(value,dict):raise ValueError('native message must be an object')
+    return value
+
+
+def _native_values(value):
+    if isinstance(value,Decimal):return str(value)
+    if isinstance(value,dict):return {k:_native_values(v) for k,v in value.items()}
+    if isinstance(value,list):return [_native_values(v) for v in value]
+    return value
 
 
 def project(response,symbols,environment,max_instruments):
     fields=strict_json(response.native_fields_json)
-    url,params=ENDPOINTS['um']
     if (response.venue!='binance' or response.environment!=environment or response.kind!='rest_response'
-            or response.channel!='um:exchange_info' or fields.get('endpoint')!=url or fields.get('params')!=params
+            or response.channel!='um:exchange_info' or fields.get('endpoint')!=EXCHANGE_INFO or fields.get('params')!={}
             or fields.get('status')!=200 or fields.get('complete') is not True or fields.get('error') is not None):
         raise ValueError('complete successful UM exchangeInfo required')
     value=strict_json(response.body)
@@ -81,14 +125,17 @@ def classify_message(value, plan):
     """Classify native pushes and connection controls without changing the payload."""
     route = plan['id']
     if route=='option':
-        kind,payload=bybit_option_route(value)
-        if kind=='ack':
-            ok,topics=payload
-            return ('ack' if ok and sorted(topics)==sorted(plan['topics']) else 'rejected'),None
-        if kind=='trade' and payload in plan['topics']:
-            return 'event',payload
-        if kind=='pong':return kind,None
-        raise ValueError('unplanned Bybit option topic')
+        if value.get('op')=='pong':return 'pong',None
+        if 'success' in value:
+            data=value.get('data')
+            topics=data.get('successTopics') if isinstance(data,dict) else None
+            ok=(value['success'] is True and isinstance(topics,list) and data.get('failTopics')==[]
+                and all(isinstance(topic,str) for topic in topics) and sorted(topics)==sorted(plan['topics']))
+            return ('ack' if ok else 'rejected'),None
+        topic=value.get('topic')
+        if topic not in plan['topics'] or not isinstance(value.get('data'),list):
+            raise ValueError('unplanned Bybit option message')
+        return 'event',topic
     if route=='linear':
         if value.get('op')=='pong' or (value.get('op')=='ping'
                 and value.get('ret_msg')=='pong' and value.get('success') is True):
@@ -149,20 +196,14 @@ async def capture(config,*,session_factory,observer,clock_read=None,clock_wait=N
     owner=RawOwner(root,config,observer,batch_size=512,clock_read=clock_read,clock_wait=clock_wait)
     routes=capture_plans(strict_json(config.to_bytes()))
     stopped=asyncio.Event();tasks=[];started=None;failure=None
-    initialized=set();topics_seen=set();current=None
-    report=dict(schema='dc.event-streams/1' if config.event_streams else 'dc.binance-selected/1',
-        profile=EVENT_PROFILE if config.event_streams else PROFILE,venue=config.venue,environment=config.environment,
+    initialized=set();topics_seen=set()
+    report=dict(schema=EVENT_SCHEMA,profile=EVENT_PROFILE,venue=config.venue,environment=config.environment,
         status='failed',plans=routes,frames=0,bytes=0,connections=0,initialized_connections=0,
         rejected_subscriptions=0,throttled_subscriptions=0,metadata_versions=0,socket_events=0)
 
-    def stopping():
-        if config.supervisor_pid is not None and os.getppid()!=config.supervisor_pid:
-            stopped.set();report['stop_reason']='supervisor_exit'
-        return stopped.is_set()
-
     async def wait(seconds):
         end=time.monotonic()+seconds
-        while not stopping() and time.monotonic()<end:await asyncio.sleep(min(.2,max(0,end-time.monotonic())))
+        while not stopped.is_set() and time.monotonic()<end:await asyncio.sleep(min(.2,max(0,end-time.monotonic())))
 
     async def control(event,*,connection='controls',**fields):
         return await owner.save(canonical(dict(event=event,**fields)),'capture_control','control',connection=connection)
@@ -173,29 +214,10 @@ async def capture(config,*,session_factory,observer,clock_read=None,clock_wait=N
             started=time.monotonic();await control('capture_ready')
             _publish_bytes(root/'ready.json',canonical(dict(utc_ns=observer()[0],channels=sum(len(p['topics']) for p in routes))))
 
-    async def metadata(session):
-        nonlocal current
-        if not await budget.acquire('um','exchange_info',stopping):return
-        response=await fetch(owner,session,'um')
-        fields=strict_json(response.native_fields_json)
-        await budget.observe('um',fields['headers'],stopping)
-        # Full failed replies/prefixes stay in the archive. Common transport
-        # failures retry with gaps, rate/API rejections stop without hammering.
-        if fields['status'] in (418,429):raise ValueError('Binance REST rate rejection')
-        if not fields['complete'] or fields['error'] is not None:
-            await control('metadata_gap',error=fields['error']);return False
-        projected=project(response,config.binance_symbols,config.environment,config.max_instruments)
-        if current is not None and [(r['symbol'],r['incarnation']) for r in projected['selected']]!=[(r['symbol'],r['incarnation']) for r in current['selected']]:
-            raise ValueError('configured listing incarnation changed; restart with new plan')
-        await control('metadata_version',universe=projected)
-        if current is None:_publish_bytes(root/'universe.json',canonical(projected))
-        current=projected;report['metadata_versions']+=1
-        return True
-
     async def route(session,plan):
         delay=1
-        while not stopping():
-            if budget is not None and not await budget.connection(stopping):return
+        while not stopped.is_set():
+            if budget is not None and not await budget.connection(stopped.is_set):return
             connection=plan['id']+'-'+uuid.uuid4().hex
             await control('gap_start',connection=connection,route=plan['id'],reason='connection_start')
             ws=None
@@ -211,9 +233,9 @@ async def capture(config,*,session_factory,observer,clock_read=None,clock_wait=N
                     await asyncio.wait_for(ws.send_str(payload.decode()),config.timeout_seconds)
 
                 await send(subscription(plan),'SUBSCRIBE')
-                acked=False;seen=set();connected=last_received=time.monotonic();complete=False
+                acked=False;connected=last_received=time.monotonic();complete=False
                 next_ping=connected+PING_SECONDS
-                while not stopping():
+                while not stopped.is_set():
                     owner.check()
                     if not acked and time.monotonic()-connected>config.timeout_seconds:raise TimeoutError('subscription ACK timeout')
                     if not complete and time.monotonic()-connected>config.bootstrap_timeout_seconds:raise TimeoutError(f'{plan["id"]} route bootstrap timeout')
@@ -252,12 +274,11 @@ async def capture(config,*,session_factory,observer,clock_read=None,clock_wait=N
                         elif kind=='shutdown' and receive_error is None:receive_error=ConnectionError('venue serverShutdown')
                         elif kind=='event':
                             topics_seen.add(topic)
-                            if acked:seen.add(topic)
                     if closed is not None:
                         await control('socket_event',connection=connection,route=plan['id'],**closed)
                         report['socket_events']+=1
                         if receive_error is None:receive_error=ConnectionError('socket closed')
-                    if receive_error is None and acked and required(plan)<=seen and not complete:
+                    if receive_error is None and acked and not complete:
                         await control('gap_end',connection=connection,route=plan['id'])
                         complete=True;delay=1;initialized.add(plan['id']);report['initialized_connections']+=1
                         await publish_ready()
@@ -274,31 +295,17 @@ async def capture(config,*,session_factory,observer,clock_read=None,clock_wait=N
                         try:await asyncio.wait_for(ws.close(),5)
                         except TimeoutError:ws._response.close()  # pinned aiohttp connection cleanup
                         except (aiohttp.ClientError,OSError):pass
-            if not stopping():await wait(random.uniform(.8,1)*delay);delay=min(60,delay*2)
-
-    async def audits(session):
-        while not stopping():
-            await wait(METADATA_INTERVAL_SECONDS)
-            if stopping():return
-            delay=1
-            while not stopping() and not await metadata(session):
-                await wait(delay);delay=min(60,delay*2)
+            if not stopped.is_set():await wait(random.uniform(.8,1)*delay);delay=min(60,delay*2)
 
     async def own():
         nonlocal budget
-        await owner.start();await owner.aligned(stopping)
-        if stopping():return
+        await owner.start();await owner.aligned(stopped.is_set)
+        if stopped.is_set():return
         if config.venue=='binance':budget=Budget(root/'budget.json',observer()[2])
         async with session_factory() as session:
             deadline=time.monotonic()+config.bootstrap_timeout_seconds
-            delay=1
-            while not config.event_streams and not stopping() and not await metadata(session):
-                if time.monotonic()>=deadline:raise TimeoutError('initial metadata deadline')
-                await wait(delay);delay=min(60,delay*2)
-            if stopping():return
             tasks.extend(asyncio.create_task(route(session,p)) for p in routes)
-            if not config.event_streams:tasks.append(asyncio.create_task(audits(session)))
-            while not stopping():
+            while not stopped.is_set():
                 owner.check()
                 for task in tasks:
                     if task.done():task.result();raise ValueError('raw acquisition task ended')
@@ -341,8 +348,8 @@ async def capture(config,*,session_factory,observer,clock_read=None,clock_wait=N
 def verify(root,report,*,export=None):
     root=Path(root);config=strict_json((root/'config.json').read_bytes());routes=capture_plans(config)
     event_streams=config.get('event_streams', False)
-    if (report['schema']!=('dc.event-streams/1' if event_streams else 'dc.binance-selected/1')
-            or report['profile']!=(EVENT_PROFILE if event_streams else PROFILE) or report['plans']!=routes
+    if (report['schema']!=(EVENT_SCHEMA if event_streams else SELECTED_SCHEMA)
+            or report['profile']!=(EVENT_PROFILE if event_streams else SELECTED_PROFILE) or report['plans']!=routes
             or (report['venue'],report['environment'])!=(config['venue'],config['environment'])):
         raise ValueError('capture plan differs from config')
     by_route={p['id']:p for p in routes};states={};requests={};metadata_responses={}
@@ -364,7 +371,7 @@ def verify(root,report,*,export=None):
                 elif record.kind=='rest_response':
                     request=requests.pop(fields.get('request_record_id'),None)
                     if (request is None or digest(request.to_bytes())!=fields.get('request_raw_sha256')
-                            or strict_json(request.body)!=dict(method='GET',endpoint=ENDPOINTS['um'][0],params={})):
+                            or strict_json(request.body)!=dict(method='GET',endpoint=EXCHANGE_INFO,params={})):
                         raise ValueError('metadata HTTP request proof differs')
                     metadata_responses[record.record_id]=record
                 continue

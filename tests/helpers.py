@@ -14,7 +14,6 @@ import aiohttp
 
 from data_collector.clock import ClockSample
 from data_collector.clocklog import SOURCE, replay_clock
-from data_collector.config import DiscoveryConfig
 from data_collector.contracts import InstrumentKey, Provenance, RawRecord, Receipt, canonical, digest, strict_json
 from data_collector.journal import Journal, JournalLimits
 from data_collector.lane import ArchiveLane, PENDING_CLOCK_EPOCH
@@ -77,44 +76,10 @@ def tracking(utc,**changes):
     return (','.join(fields)+'\n').encode()
 
 
-def response_body(rows=None):
-    if rows is None:
-        return (b'{"jsonrpc":"2.0","unknown_root":true,"result":['
-            b'{"instrument_name":"BTC-TEST-C","instrument_id":1,"creation_timestamp":1000,'
-            b'"kind":"option","base_currency":"BTC","settlement_currency":"USDC",'
-            b'"is_active":false,"tick_size":0.000000000000000000123,"new_field":{"x":1e-20}}]}')
-    return canonical(dict(jsonrpc='2.0',result=rows))
-
-
-class Response:
-    """Fake aiohttp response that streams its body in small chunks."""
-    def __init__(self,body,status=200,headers=(),delay=None,error=None):
-        self.body=body;self.status=status;self.raw_headers=headers;self.content=self
-        self.offset=0;self.delay=delay;self.error=error;self.closed=False
-    async def __aenter__(self):return self
-    async def __aexit__(self,*args):self.closed=True
-    async def read(self,size):
-        if self.delay is not None:await self.delay.wait()
-        if self.error is not None and self.offset:raise self.error
-        chunk=self.body[self.offset:self.offset+min(size,19)];self.offset+=len(chunk);return chunk
-
-
-class HTTP:
-    """Fake REST session that serves queued responses in order."""
-    _retry_connection=False
-    def __init__(self,responses):self.responses=list(responses);self.calls=[]
-    def get(self,url,**kwargs):
-        self.calls.append((url,kwargs));return self.responses.pop(0)
-
-
 class Socket:
-    """Fake websocket that acknowledges JSON-RPC requests and queues pushed frames."""
+    """Fake websocket that queues pushed frames; its session answers what is sent."""
     def __init__(self):
         self.incoming=asyncio.Queue();self.sent=[];self.closed=False
-    async def send_str(self,body):
-        value=strict_json(body.encode());self.sent.append(value)
-        result=value['params']['channels'] if value['method']=='public/subscribe' else True
-        self.put(dict(jsonrpc='2.0',id=value['id'],result=result))
     def put(self,value):
         body=value if isinstance(value,bytes) else canonical(value)
         self.incoming.put_nowait(aiohttp.WSMessage(aiohttp.WSMsgType.BINARY,body,''))
@@ -123,29 +88,20 @@ class Socket:
 
 
 class BinanceEventSession:
-    """Fake Binance public session fed from the recorded selected-stream replies."""
-    _retry_connection=False
+    """Fake Binance public session that acknowledges and pushes the recorded liquidation."""
     def __init__(self):
-        self.calls=[];self.sockets=[];self.reject=False;self.no_book=False;self.before_ack=False;self.quiet=False
-        self.closed=False;self.status=200;self.body=canonical(BINANCE_EVENTS['metadata'])
+        self.sockets=[];self.reject=False;self.quiet=False
     async def __aenter__(self):return self
-    async def __aexit__(self,*args):self.closed=True
-    def get(self,url,**kwargs):
-        self.calls.append(url);return Response(self.body,status=self.status)
+    async def __aexit__(self,*args):pass
     async def ws_connect(self,url,**kwargs):
         socket=Socket();self.sockets.append((url,socket))
         async def send(body):
             value=strict_json(body.encode());socket.sent.append(value)
             if self.reject:
                 socket.put(dict(id=1,code=-1003,msg='Too many requests'));return
-            topics=value['params']
-            async def push():
-                for topic in () if self.quiet else topics:
-                    if self.no_book and '@depth' in topic:continue
-                    socket.put(BINANCE_EVENTS['samples'][topic].encode())
-            if self.before_ack:await push()
             socket.put(BINANCE_EVENTS['samples']['ack'].encode())
-            if not self.before_ack:await push()
+            for topic in () if self.quiet else value['params']:
+                socket.put(BINANCE_EVENTS['samples'][topic].encode())
         socket.send_str=send
         return socket
 
@@ -201,7 +157,6 @@ class AppHarness:
         self.root = Path(self.temp.name).resolve()/'data'
         self.offset = 0
         self.reads = 0
-        self.config = DiscoveryConfig(self.root,'testnet',symbols=('BTC-TEST-C',),max_frames=4,duration_seconds=90,capture_mode='snapshots')
 
     def observe(self):
         return time.time_ns()+self.offset,time.monotonic_ns()+self.offset,'test-boot'
