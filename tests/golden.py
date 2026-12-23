@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 from unittest.mock import patch
+import uuid
 
 import aiohttp
 from aiohttp import web
@@ -32,11 +33,20 @@ BINANCE_SYMBOLS = "BTCUSDT,ETHUSDT"
 REPLY_DATE = "Sun, 08 Nov 2026 23:58:00 GMT"
 MINUTE_ARGS = ["--rest-only", "--minutes", str(MINUTES), "--binance-symbols", BINANCE_SYMBOLS,
                "--bybit-depth-btc", "2", "--bybit-depth-eth", "2", "--bybit-expiries", "1"]
+# The same two minutes with the Deribit ticker sampler, and without the other venues.
+TICKER_ARGS = ["--deribit-only", "--minutes", str(MINUTES)]
+MINUTE_ARCHIVES = {"minute": MINUTE_ARGS, "minute-tickers": TICKER_ARGS}
 
 DERIBIT = {
     (row["method"], tuple(sorted(row["params"].items()))): row["body"].encode()
     for row in json.loads((FIXTURES / "dc_deribit_minute_rest.json").read_bytes())
 }
+DERIBIT_TICKERS = json.loads((FIXTURES / "dc_deribit_minute_tickers.json").read_bytes())
+# The recorded daily option, listed here until the second minute, so that the sampler unsubscribes from it.
+EXPIRING, EXPIRY = "BTC-8NOV26-69000-C", (FIRST_SLOT + 60) * 1000
+SAMPLED = {row["instrument_name"]: EXPIRY if row["instrument_name"] == EXPIRING else row["expiration_timestamp"]
+           for row in (*DERIBIT_TICKERS["initial"], DERIBIT_TICKERS["new"])
+           if row["instrument_type"] != "linear" and row["settlement_period"] != "perpetual"}
 BYBIT = json.loads((FIXTURES / "dc_bybit_minute_rest.json").read_bytes())
 BINANCE = json.loads((FIXTURES / "dc_binance_minute_rest.json").read_bytes())
 BINANCE_SELECTED = json.loads((FIXTURES / "dc_binance_selected.json").read_bytes())
@@ -111,10 +121,61 @@ class MinuteVenues:
     def __init__(self, clock):
         self.clock = clock
         self.binance_used = {}
+        self.listed, self.subscribed = [], set()
 
     async def deribit(self, request):
+        if request.match_info["method"] == "get_instruments":
+            return self.instruments()
         body = DERIBIT.get((request.match_info["method"], tuple(sorted(request.query.items()))))
         return web.Response(body=body, status=200 if body is not None else 404)
+
+    def instruments(self):
+        """The recorded list, with one more option from the first minute on; the check of the second minute fails."""
+        if self.clock.wall >= FIRST_SLOT + 60:
+            return web.Response(body=b'{"jsonrpc":"2.0","error":{"code":13888,"message":"timed_out"}}', status=503)
+        rows = DERIBIT_TICKERS["initial"] + ([DERIBIT_TICKERS["new"]] if self.clock.wall >= FIRST_SLOT else [])
+        self.listed = [row["instrument_name"] for row in rows]
+        rows = [dict(row, expiration_timestamp=SAMPLED.get(row["instrument_name"], row["expiration_timestamp"]))
+                for row in rows]
+        return web.Response(body=json.dumps({"jsonrpc": "2.0", "result": rows}, separators=(",", ":")).encode())
+
+    async def deribit_socket(self, request):
+        """Push the recorded tickers: the expiring option before the acknowledgement, the others twice after it.
+
+        The first of the two has one more space, so the archive shows that the last push is kept, byte for byte.
+        """
+        socket = web.WebSocketResponse()
+        await socket.prepare(request)
+        subscribed = set()
+        async for message in socket:
+            rpc = message.json()
+            channels = rpc["params"]["channels"] if "subscribe" in rpc["method"] else []
+            if rpc["method"] == "public/test":
+                # The sampler answers in order, so it has handled everything sent before this heartbeat.
+                self.subscribed = set(subscribed)
+            elif rpc["method"] == "public/subscribe":
+                early = f"ticker.{EXPIRING}.agg2"
+                frames = {channel: DERIBIT_TICKERS["frames"][channel]
+                          for channel in sorted(channels) if channel in DERIBIT_TICKERS["frames"]}
+                if early in frames:
+                    await socket.send_str(frames.pop(early))
+                await socket.send_json({"jsonrpc": "2.0", "id": rpc["id"], "result": channels})
+                for frame in frames.values():
+                    await socket.send_str(frame.replace('"jsonrpc":', '"jsonrpc" :', 1))
+                    await socket.send_str(frame)
+                subscribed.update(channels)
+            elif rpc["method"] == "public/unsubscribe":
+                # Deribit has already dropped an expired channel, so it names none.
+                await socket.send_json({"jsonrpc": "2.0", "id": rpc["id"], "result": []})
+                subscribed.difference_update(channels)
+            if channels:
+                await socket.send_json({"jsonrpc": "2.0", "method": "heartbeat", "params": {"type": "test_request"}})
+        return socket
+
+    def sampler_busy(self):
+        """True until the sampler follows exactly the listed instruments that have not expired."""
+        return self.subscribed != {f"ticker.{name}.agg2" for name in self.listed
+                                   if SAMPLED.get(name, 0) > self.clock.wall * 1000}
 
     async def bybit(self, request):
         method, params = request.match_info["method"], dict(request.query)
@@ -162,6 +223,7 @@ class MinuteVenues:
     async def start(self):
         app = web.Application(middlewares=[self.fixed_headers])
         app.router.add_get("/public/{method}", self.deribit)
+        app.router.add_get("/ws/api/v2", self.deribit_socket)
         app.router.add_get("/v5/market/{method}", self.bybit)
         app.router.add_get("/fapi/v1/{method}", self.binance)
         self.runner = web.AppRunner(app)
@@ -175,8 +237,8 @@ class MinuteClock:
     """Discrete-event wall and monotonic clocks for the minute grid.
 
     HTTP exchanges run one at a time in the order they are requested, and the
-    clocks jump to the earliest pending sleep only once no exchange is pending
-    and every other task is waiting. Each response is therefore received at the
+    clocks jump to the earliest pending sleep only once no exchange is pending,
+    the ticker sampler is not `busy` and every other task is waiting. Each response is therefore received at the
     time its request was sent, and records keep one order whatever the loopback
     latency.
     """
@@ -187,6 +249,7 @@ class MinuteClock:
         self.wall = wall
         self.elapsed = 0.0
         self.exchanges = 0
+        self.busy = lambda: False
         self.exchange_lock = asyncio.Lock()
         self.sleepers = []
         self.sequence = 0
@@ -201,7 +264,7 @@ class MinuteClock:
         while True:
             quiet = 0
             while quiet < self.QUIET_YIELDS:
-                if self.exchanges:
+                if self.exchanges or self.busy():
                     quiet = 0
                     await asyncio.sleep(.001)
                 else:
@@ -244,20 +307,25 @@ class MinuteClock:
         return lambda session, *args, **kwargs: Exchange(real_get(session, *args, **kwargs))
 
 
-def capture_minute_archive(root):
-    """Capture two minutes ending the UTC day through `minute-capture`, then seal the day."""
+def capture_minute_grid(root, args):
+    """Run `minute-capture` from ten seconds before the last two minutes of the UTC day."""
     clock = MinuteClock(FIRST_SLOT - 10)
     real_capture = cli.capture_minutes
 
-    async def replayed(config, *, bybit_base_url, binance_base_url, **kwargs):
+    async def replayed(config, *, ticker_ws_url, bybit_base_url, binance_base_url, **kwargs):
         venues = MinuteVenues(clock)
         url = await venues.start()
+        if ticker_ws_url:
+            clock.busy = venues.sampler_busy
         driver = asyncio.create_task(clock.drive())
         try:
             with (patch.object(type(config), "base_url", property(lambda _: url)),
-                  patch.object(aiohttp.ClientSession, "get", clock.tracked_get(aiohttp.ClientSession.get))):
+                  patch.object(aiohttp.ClientSession, "get", clock.tracked_get(aiohttp.ClientSession.get)),
+                  # One connection and one failed list check, so one fixed ID serves both.
+                  patch("uuid.uuid4", return_value=uuid.UUID(int=1))):
                 return await real_capture(
-                    config, bybit_base_url=url if bybit_base_url else None,
+                    config, ticker_ws_url=url.replace("http", "ws", 1) + "ws/api/v2" if ticker_ws_url else None,
+                    bybit_base_url=url if bybit_base_url else None,
                     binance_base_url=url if binance_base_url else None,
                     wall=lambda: clock.wall, clock=lambda: clock.elapsed, sleep=clock.sleep, **kwargs)
         finally:
@@ -266,9 +334,13 @@ def capture_minute_archive(root):
             await venues.runner.cleanup()
 
     with patch.object(cli, "capture_minutes", replayed):
-        capture = run_cli(["minute-capture", "--data-root", root, *MINUTE_ARGS])
-    seal = run_cli(["minute-seal", "--data-root", root, "--day", DAY])
-    return capture, seal
+        return run_cli(["minute-capture", "--data-root", root, *args])
+
+
+def capture_minute_archive(root, args):
+    """Capture two minutes ending the UTC day through `minute-capture`, then seal the day."""
+    capture = capture_minute_grid(root, args)
+    return capture, run_cli(["minute-seal", "--data-root", root, "--day", DAY])
 
 
 # Event streams ----------------------------------------------------------------
@@ -403,11 +475,11 @@ def generate(target):
         raise FileExistsError(target)
     with tempfile.TemporaryDirectory() as temp:
         temp = Path(temp)
-        minute = temp / "minute"
-        minute.mkdir()
-        (capture, seal) = capture_minute_archive(minute)
-        assert capture[0] == 0 and seal[0] == 0, (capture, seal)
-        shutil.copytree(minute, target / "minute", ignore=shutil.ignore_patterns("*.lock"))
+        for name, args in MINUTE_ARCHIVES.items():
+            (temp / name).mkdir()
+            capture, seal = capture_minute_archive(temp / name, args)
+            assert capture[0] == 0 and seal[0] == 0, (capture, seal)
+            shutil.copytree(temp / name, target / name, ignore=shutil.ignore_patterns("*.lock"))
         for venue in EVENT_CONFIGS:
             directory = temp / venue
             directory.mkdir()

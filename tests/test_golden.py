@@ -14,8 +14,11 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from tests.golden import DAY, FIRST_SLOT, GOLDEN, capture_event_run, capture_minute_archive, run_cli
+from data_collector.minute_tickers import read_deribit_metadata, read_deribit_metadata_failures
+from tests.golden import (BINANCE_SYMBOLS, DAY, FIRST_SLOT, GOLDEN, MINUTE_ARCHIVES, capture_event_run,
+    capture_minute_archive, capture_minute_grid, run_cli)
 
 
 # A fresh archive equals the golden one when every file has the same path and
@@ -32,6 +35,8 @@ MINUTE_EXCLUDED = {
     "context.json": {"code", "data_root", "config_sha256"},
     # Digests and sizes of response archives and contexts holding those fields.
     "manifest.json": {"archive_bytes", "archive_sha256", "context_sha256", "journal_sha256"},
+    # Digest of a compressed file, which follows the zlib build. Its content is compared, and minute-read checks it.
+    "index.jsonl": {"deribit_tickers_sha256"},
     # Digests and sizes of the sealed day and its hourly journals.
     f"{DAY}.manifest.json": {"archive_bytes", "archive_sha256", "bytes", "sha256", "source_bytes",
                              "source_sha256"},
@@ -189,20 +194,76 @@ class GoldenFixtureTest(unittest.TestCase):
 
 
 class GoldenMinuteTests(GoldenFixtureTest):
-    def test_minute_read_returns_the_archived_minutes(self):
-        root = self.golden_copy("minute")
-        for minute, slot in (("2358", "2026-11-08T23:58:00Z"), ("2359", "2026-11-08T23:59:00Z")):
-            directory = GOLDEN / "minute" / "minutes" / "2026" / "11" / "08" / minute
-            code, result = run_cli(["minute-read", "--data-root", root, "--slot", slot])
-            self.assertEqual(code, 0, result)
-            self.assertEqual(result, {
-                "index": json.loads((directory / "index.jsonl").read_bytes()),
-                "records": [json.loads(line) for line in
-                            gzip.decompress((directory / "responses.jsonl.gz").read_bytes()).splitlines()],
-            })
+    SLOTS = {"2358": "2026-11-08T23:58:00Z", "2359": "2026-11-08T23:59:00Z"}
+
+    def read(self, root):
+        """Both minutes as `minute-read` prints them."""
+        results = {}
+        for minute, slot in self.SLOTS.items():
+            code, results[minute] = run_cli(["minute-read", "--data-root", root, "--slot", slot])
+            self.assertEqual(code, 0, results[minute])
+        return results
+
+    def check_minutes(self, name, results, requests):
+        for minute, result in results.items():
+            directory = GOLDEN / name / "minutes" / "2026" / "11" / "08" / minute
+            self.assertEqual(result["index"], json.loads((directory / "index.jsonl").read_bytes()))
+            self.assertEqual(result["records"], _lines(gzip.decompress((directory / "responses.jsonl.gz").read_bytes())))
             self.assertFalse(result["index"]["gap"])
-            self.assertEqual(len(result["records"]), 23)
+            self.assertEqual(len(result["records"]), requests)
             self.assertEqual(set(result["index"]["requests"].values()), {"ok"})
+
+    def test_minute_read_returns_the_archived_minutes(self):
+        results = self.read(self.golden_copy("minute"))
+        self.check_minutes("minute", results, 23)
+        self.assertEqual({key for result in results.values() for key in result}, {"index", "records"})
+
+    def test_a_confirmed_day_is_pruned_and_the_ticker_minutes_still_read_the_same(self):
+        root = self.golden_copy("minute-tickers")
+        before = self.read(root)
+        self.check_minutes("minute-tickers", before, 11)
+        self.assertEqual({name: sample["status"] for name, sample in before["2358"]["deribit_tickers"]["samples"].items()},
+                         {"BTC-8NOV26-69000-C": "stale", "BTC-13NOV26": "ok", "ETH-13NOV26-1800-C": "missing"})
+        self.assertEqual({name: sample["status"] for name, sample in before["2359"]["deribit_tickers"]["samples"].items()},
+                         {"BTC-13NOV26-65000-C": "ok", "BTC-13NOV26": "ok", "ETH-13NOV26-1800-C": "missing"})
+        self.assertNotIn("deribit_retirements", before["2358"])
+        self.assertEqual([control["status"] for control in before["2359"]["deribit_retirements"]],
+                         ["requested", "already_expired"])
+        self.assertEqual([len(json.loads(read_deribit_metadata(root, version)["raw_body"])["result"])
+                          for version in (1, 2)], [5, 6])
+        self.assertEqual([failure["status"] for failure in read_deribit_metadata_failures(root, FIRST_SLOT + 60)], ["error"])
+
+        originals = [*root.glob("minutes/**/*.*"), *root.glob("work/**/*.*"), *root.glob("hourly/*/*")]
+        sha256 = hashlib.sha256((root / "daily" / f"{DAY}.jsonl.zst").read_bytes()).hexdigest()
+        prune = ["minute-prune", "--data-root", root, "--day", DAY]
+        confirm = ["minute-confirm-offsite", "--data-root", root, "--day", DAY, "--sha256"]
+        with patch("data_collector.minute_storage.time.time", return_value=FIRST_SLOT + 120):
+            code, refused = run_cli(prune)
+            self.assertEqual((code, refused), (1, {"error": "recent journals require matching offsite confirmation"}))
+            self.assertEqual(run_cli([*confirm, "0" * 64]), (1, {"error": "offsite copy checksum differs"}))
+            self.assertEqual(run_cli(prune), (1, refused))
+            self.assertTrue(all(path.is_file() for path in originals))
+            code, proof = run_cli([*confirm, sha256])
+            self.assertEqual((code, proof["archive_sha256"]), (0, sha256))
+            self.assertEqual(run_cli(prune), (0, {"removed_files": len(originals)}))
+            self.assertEqual(run_cli(prune), (0, {"removed_files": 0}))
+        self.assertFalse(any(path.exists() for path in originals))
+        self.assertEqual(self.read(root), before)
+        shutil.copytree(root / "daily", self.temp / "restored" / "daily")
+        self.assertEqual(self.read(self.temp / "restored"), before)
+
+    def test_minute_capture_starts_every_venue_that_no_option_switches_off(self):
+        for options, venues in (([], {"deribit", "bybit", "binance"}), (["--no-binance"], {"deribit", "bybit"})):
+            with self.subTest(options=options):
+                root = self.temp / "-".join(["grid", *options])
+                root.mkdir()
+                code, result = capture_minute_grid(root, ["--minutes", "1", "--binance-symbols", BINANCE_SYMBOLS, *options])
+                self.assertEqual((code, result), (0, {"minutes_processed": 1}))
+                code, result = run_cli(["minute-read", "--data-root", root, "--slot", self.SLOTS["2358"]])
+                self.assertEqual(code, 0, result)
+                self.assertEqual({name.split(":")[0] for name in result["index"]["requests"]}, venues)
+                self.assertEqual(set(result["index"]["requests"].values()), {"ok"})
+                self.assertEqual(len(result["deribit_tickers"]["samples"]), 3)
 
     def test_minute_verify_day_returns_the_sealed_manifest(self):
         root = self.golden_copy("minute")
@@ -212,13 +273,15 @@ class GoldenMinuteTests(GoldenFixtureTest):
         self.assertEqual((result["first_slot"], result["last_slot"], result["minutes"]),
                          (FIRST_SLOT, FIRST_SLOT + 60, 2))
 
-    def test_capture_from_recorded_replies_matches_the_golden_minute_archive(self):
-        root = self.temp / "minute"
-        root.mkdir()
-        (capture_code, captured), (seal_code, sealed) = capture_minute_archive(root)
-        self.assertEqual((capture_code, captured), (0, {"minutes_processed": 2}))
-        self.assertEqual(seal_code, 0, sealed)
-        self.assertEqual(minute_snapshot(root), minute_snapshot(GOLDEN / "minute"))
+    def test_capture_from_recorded_replies_matches_the_golden_minute_archives(self):
+        for name, args in MINUTE_ARCHIVES.items():
+            with self.subTest(archive=name):
+                root = self.temp / name
+                root.mkdir()
+                (capture_code, captured), (seal_code, sealed) = capture_minute_archive(root, args)
+                self.assertEqual((capture_code, captured), (0, {"minutes_processed": 2}))
+                self.assertEqual(seal_code, 0, sealed)
+                self.assertEqual(minute_snapshot(root), minute_snapshot(GOLDEN / name))
 
 
 class GoldenEventTests(GoldenFixtureTest):

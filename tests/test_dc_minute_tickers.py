@@ -115,7 +115,6 @@ class TickerMinuteTests(unittest.IsolatedAsyncioTestCase):
                     await ws.send_str(FIXTURE["frames"][near])
                 await ws.send_json({"jsonrpc": "2.0", "id": rpc["id"], "result": channels})
                 if connection == 1 and future in channels:
-                    await ws.send_str(FIXTURE["frames"][future].replace('"jsonrpc":', '"jsonrpc" :', 1))
                     await ws.send_str(FIXTURE["frames"][future])
                 if new in channels:
                     await ws.send_str(FIXTURE["frames"][new])
@@ -128,7 +127,7 @@ class TickerMinuteTests(unittest.IsolatedAsyncioTestCase):
                 if self.retirement_reply == "rejected":
                     response["error"] = {"code": 11050, "message": "fixture rejection"}
                 else:
-                    response["result"] = channels if self.retirement_reply == "channels" else []
+                    response["result"] = channels
                 self.retirement_body = json.dumps(response, separators=(",", ":"))
                 await ws.send_str(self.retirement_body)
                 self.retirement_seen.set()
@@ -162,35 +161,6 @@ class TickerMinuteTests(unittest.IsolatedAsyncioTestCase):
             self.config, minutes=minutes, ticker_ws_url=self.ws_url,
             wall=lambda: self.wall, clock=lambda: self.clock, sleep=self.sleep,
         )
-
-    async def test_reads_last_raw_frame_and_distinguishes_pre_ack_and_missing(self):
-        await self.capture(1)
-        index, records = read_minute(self.config.data_root, FIRST_SLOT)
-        self.assertEqual(len(records), 11)
-        self.assertEqual(self.user_agents, {"data-collector/0.2.0"})
-        self.assertIn("deribit_tickers_sha256", index)
-        tickers = read_ticker_samples(self.config.data_root, FIRST_SLOT)
-        rows = tickers["samples"]
-        self.assertEqual(set(rows), {EXPIRING, FUTURE, QUIET})
-        self.assertCountEqual(self.requested, [f"ticker.{name}.agg2" for name in rows])
-        self.assertEqual(rows[FUTURE]["status"], "ok")
-        self.assertEqual(rows[EXPIRING]["status"], "stale")
-        self.assertEqual(rows[QUIET]["status"], "missing")
-        self.assertIsNone(rows[QUIET]["raw_body"])
-        self.assertIsNotNone(rows[QUIET]["subscribe_ack_epoch_ms"])
-        self.assertLess(rows[QUIET]["subscribe_ack_epoch_ms"], FIRST_SLOT * 1000)
-        output = io.StringIO()
-        with redirect_stdout(output):
-            code = main(["minute-read", "--data-root", str(self.config.data_root),
-                         "--slot", "2026-11-08T07:59:00Z"])
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(output.getvalue())["deribit_tickers"], tickers)
-        for name in (FUTURE, EXPIRING):
-            native = FIXTURE["frames"][f"ticker.{name}.agg2"]
-            self.assertEqual(body_bytes(rows[name]), native.encode())
-            self.assertEqual(rows[name]["venue_epoch_ms"], json.loads(native)["params"]["data"]["timestamp"])
-            self.assertLess(rows[name]["received_epoch_ms"], FIRST_SLOT * 1000)
-            self.assertTrue(rows[name]["connection_id"])
 
     async def test_empty_ticker_snapshot_with_no_rest_attempts_is_a_gap(self):
         self.metadata_throttled = True
@@ -331,6 +301,7 @@ class TickerMinuteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([before["metadata_version"], expiry["metadata_version"],
                           after["metadata_version"]], [1, 2, 2])
         self.assertEqual(self.metadata_reads, 4)
+        self.assertEqual(self.user_agents, {"data-collector/0.2.0"})
         self.assertEqual(body_bytes(read_deribit_metadata(self.config.data_root, 1)), self.metadata_bodies[0])
         self.assertEqual(body_bytes(read_deribit_metadata(self.config.data_root, 2)), self.metadata_bodies[1])
         with self.assertRaises(FileNotFoundError):
@@ -343,27 +314,6 @@ class TickerMinuteTests(unittest.IsolatedAsyncioTestCase):
                          "--slot", "2026-11-08T08:00:00Z"])
         self.assertEqual(code, 0)
         return json.loads(output.getvalue())["deribit_retirements"]
-
-    async def test_archives_empty_unsubscribe_ack_for_already_expired_channels(self):
-        self.lifecycle = True
-        self.drop_first = False
-        self.retirement_reply = "empty"
-        await self.capture(3)
-
-        requested, outcome = self.archived_retirements()
-        self.assertEqual(requested["status"], "requested")
-        self.assertEqual(outcome["status"], "already_expired")
-        self.assertEqual(requested["request"]["method"], "public/unsubscribe")
-        self.assertEqual(requested["request"]["params"]["channels"], [f"ticker.{EXPIRING}.agg2"])
-        self.assertEqual(outcome["request"], requested["request"])
-        self.assertEqual(body_bytes(outcome), self.retirement_body.encode())
-        self.assertEqual(outcome["instruments"][EXPIRING], {
-            "native_id": 726502, "created_ms": 1793779210000, "expires_ms": 1794124800000,
-        })
-        snapshot = read_ticker_samples(self.config.data_root, FIRST_SLOT + 60)
-        self.assertEqual(outcome["connection_id"], snapshot["current_connection_id"])
-        self.assertNotIn(EXPIRING, snapshot["samples"])
-        self.assertEqual(len(self.connections), 1)
 
     async def test_archives_rejected_unsubscribe_and_recovers_on_new_connection(self):
         self.lifecycle = True
@@ -382,17 +332,3 @@ class TickerMinuteTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(EXPIRING, recovered["samples"])
         self.assertEqual(self.requested.count(f"ticker.{EXPIRING}.agg2"), 1)
         self.assertIn(f"ticker.{EXPIRING}.agg2", self.retired)
-
-    async def test_subscribes_new_listing_on_healthy_socket_before_next_cutoff(self):
-        self.lifecycle = True
-        self.drop_first = False
-        await self.capture(2)
-        before = read_ticker_samples(self.config.data_root, FIRST_SLOT)
-        after = read_ticker_samples(self.config.data_root, FIRST_SLOT + 60)
-        self.assertEqual(before["current_connection_id"], after["current_connection_id"])
-        self.assertEqual(len(self.connections), 1)
-        self.assertNotIn(NEW, before["samples"])
-        new = after["samples"][NEW]
-        self.assertEqual(new["status"], "ok")
-        self.assertLessEqual(new["subscribe_ack_epoch_ms"], new["received_epoch_ms"])
-        self.assertLess(new["received_epoch_ms"], (FIRST_SLOT + 60) * 1000)
