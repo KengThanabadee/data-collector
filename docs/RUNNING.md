@@ -163,7 +163,7 @@ One command reads a run after each of these endings: [`verify-run RUN_ROOT`](#ch
 | 10,000 segments, which is about 7 days, or a disk write failed | `failed`, `archive writer failed` |
 | Killed: `kill` or out of memory | no result, and no `result.json` in the run folder |
 
-A power cut leaves no `result.json` either. What it does to the end of the log was not tested. If only zeros follow the last complete record, `verify-run` reads the records before them and says so in `notes`. It reports anything else as damage.
+A power cut leaves no `result.json` either. What it does to the end of the log was not tested. `verify-run` reads the run as after a kill when the last record is only cut off, or when only zeros follow the last complete record, and `notes` says so. It reports anything else as damage.
 
 A *segment* is one finished piece of the archive. The run closes one every minute, or sooner when 8 MiB is full.
 
@@ -186,7 +186,7 @@ Every run is a folder `runs/<id>` in the data root. A killed run did not print i
 | `killed` | the program ended without writing a result | 0 |
 | `recording` | the run is still going on; only its finished segments were read | 1 |
 
-Exit code 0 means that the run is over and everything it saved is intact. **Look at `capture_status` to see whether the run also ended well.** The exit code is 1, with an `error` and nothing else, when the run recorded nothing, and when a file that holds records, settings, the collector's code or the result is damaged or missing. The error names the damaged file. Two kinds of files are not checked: the logs of finished segments, which are second copies, and small files without data, such as `ready.json`.
+Exit code 0 means that the run is over and everything it saved is intact. **Look at `capture_status` to see whether the run also ended well.** The exit code is 1, with an `error` and nothing else, when the run recorded nothing, and when a file that holds records, settings or the collector's code is damaged or missing, or when `result.json` is damaged. The error names the damaged file. Two kinds of files are not checked: the logs of finished segments, which are second copies, and small files without data, such as `ready.json`.
 
 You can still read each segment that is intact, with `iter_segment_records(folder)` in `data_collector.segments`. The segment folders are in `archive/v2/.../segments/`. Their names are checksums; the numbered files in `wal/<session>/committed/` give their order.
 
