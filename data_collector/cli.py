@@ -58,7 +58,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command=='verify-run':
-            result, code = verify_run(args.root,export=args.export), 0
+            result = verify_run(args.root,export=args.export)
+            code = 1 if result['capture_status']=='recording' else 0
         elif args.command == 'minute-capture':
             config = RestConfig(data_root=args.data_root.expanduser().resolve(), environment=args.environment, attempts=1)
             ticker_url = None if args.rest_only else WS_URLS[args.environment]

@@ -96,7 +96,8 @@ class ClockSourceTests(LaneHarness, unittest.IsolatedAsyncioTestCase):
             emergency.close();writer.abort()
         def records():
             for path in lane.segments:yield from iter_segment_records(path)
-        assessment=replay_clock(records(),provenance=provenance,policy=DEFAULT_POLICY,pin=lane._clock.pin)
+        # In a thread: this takes two seconds, and asyncio warns about a loop that is held up.
+        assessment=await asyncio.to_thread(replay_clock,records(),provenance=provenance,policy=DEFAULT_POLICY,pin=lane._clock.pin)
         self.assertEqual(assessment,sampler.last_ack.assessment)
 
     async def test_unavailable_measurement_is_durable_unaligned_then_recovers(self):

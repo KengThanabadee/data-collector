@@ -79,8 +79,7 @@ Press Ctrl-C to stop. `RUN_ROOT` is the folder that `capture` prints at the end.
 
 ## Before a long run
 
-- An event run stops by itself after about 7 days, after 127 connection attempts, or when the network is down for about an hour (Bybit) or two (Binance). Nothing starts it again.
-- A run that was killed, or that reached the 7 days, needs a [recovery step](docs/RUNNING.md#recover-a-run) before you can read it.
+- An event run stops by itself after about 7 days, after 127 connection attempts, or when the network is down for about an hour (Bybit) or two (Binance). Nothing starts it again. `verify-run` reads what it saved, also after a kill.
 - The disk fills by about 4 to 5 GB a day, more when more options are listed. Deleting old minutes needs the recorder stopped, and the minutes missed meanwhile become gaps.
 
 [Running](docs/RUNNING.md) explains each of these.
@@ -89,7 +88,7 @@ Press Ctrl-C to stop. `RUN_ROOT` is the folder that `capture` prints at the end.
 
 | Document | What it answers |
 |---|---|
-| [Running](docs/RUNNING.md) | how to start, stop, check and recover |
+| [Running](docs/RUNNING.md) | how to start, stop and check |
 | [Specification](SPEC.md) | what each file means and what is guaranteed |
 | [Collection scope](docs/COLLECTION_SCOPE.md) | what is recorded, and why |
 | [Feeds](docs/FEEDS.md) | where each feed comes from, venue limits, what was left out |

@@ -11,7 +11,7 @@ from .contracts import Provenance, RawRecord, Receipt, canonical, digest, strict
 from .journal import Journal, JournalLimits, _publish_bytes
 from .lane import ArchiveLane, DurableAck, PENDING_CLOCK_EPOCH
 from .queues import ByteQueue
-from .segments import _mkdir, iter_segment_records
+from .segments import _mkdir
 from .writer import SessionWriter
 
 
@@ -129,28 +129,3 @@ class RawOwner:
     def descriptor(self):
         return dict(provenance=asdict(self.provenance),
             segments=[str(p.relative_to(self.root)) for p in self.segments])
-
-
-def verified_records(root, report):
-    """Bind raw segments to the saved effective config and collector source."""
-    from pathlib import Path
-    root=Path(root).resolve();provenance=Provenance(**report['provenance'])
-    if digest((root/'config.json').read_bytes())!=provenance.config_sha256:
-        raise ValueError('raw configuration hash differs')
-    source=root/'source'/provenance.source_sha256
-    manifest=(source/'manifest.json').read_bytes()
-    if digest(manifest)!=provenance.source_sha256:raise ValueError('source manifest hash differs')
-    for name,checksum in strict_json(manifest)['files'].items():
-        if Path(name).name!=name or digest((source/name).read_bytes())!=checksum:
-            raise ValueError('collector source hash differs')
-    positions={};seen=set()
-    for name in report['segments']:
-        path=(root/name).resolve()
-        if not path.is_relative_to(root) or path in seen:raise ValueError('foreign or duplicate raw segment')
-        seen.add(path)
-        for record in iter_segment_records(path):
-            if record.provenance!=provenance:raise ValueError('raw provenance differs')
-            key=record.receipt.stream_key
-            if record.receipt.receive_seq!=positions.get(key,-1)+1:raise ValueError('raw receipt discontinuity')
-            positions[key]=record.receipt.receive_seq
-            yield record

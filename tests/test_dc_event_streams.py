@@ -11,7 +11,7 @@ from unittest.mock import patch
 import aiohttp
 from aiohttp import web
 
-from data_collector.app import _bind_root, run, verify_run
+from data_collector.app import _bind_root, verify_run
 from data_collector.binance_capture import _routing_json, event_session
 from data_collector.config import load
 from data_collector.contracts import RawRecord, canonical, strict_json
@@ -19,9 +19,9 @@ from data_collector.journal import Journal
 from data_collector.rawrun import RawOwner
 from data_collector.segments import iter_segment_records
 from data_collector.writer import recover_session
-from tests.helpers import (CONFIG, AppHarness, BINANCE_EVENTS, BinanceEventSession, BybitEventSession as BybitSession,
+from tests.helpers import (CONFIG, BINANCE_EVENTS, BinanceEventSession, BybitEventSession as BybitSession,
     BYBIT_LIQUIDATION as LIQUIDATION, BYBIT_LINEAR_PONG, BYBIT_OPTION_PONG, BYBIT_OPTION_TRADE as OPTION_TRADE,
-    liquidation_push)
+    EventRuns, liquidation_push)
 
 # Part of the runtime control records on disk. Event captures never change these values.
 CONSTANT_CLOCK_STATUS = dict(checks_submitted=0, cutoff_commands_submitted=0, cutoff_scope=None,
@@ -29,35 +29,6 @@ CONSTANT_CLOCK_STATUS = dict(checks_submitted=0, cutoff_commands_submitted=0, cu
     recovery_submitted=False, recovery_marker_id=None, recovery_next_utc_ns=None, active_cutoff=None,
     last_closed_record_id=None, snapshot_requests_submitted=0, snapshot_inputs_pending=False,
     delivery_requests_submitted=0, delivery_reports_durable=0, delivery_handoffs_without_report=0)
-
-
-class EventRuns(AppHarness):
-    async def capture(self):
-        return await run(self.config, session_factory=lambda: self.session, observer=self.observe,
-            clock_read=self.clock_read, clock_wait=self.clock_wait)
-
-    async def capture_until_ready(self):
-        """Start a capture and return its task once every route is initialized."""
-        task = asyncio.create_task(self.capture())
-        async def stop():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        self.addAsyncCleanup(stop)
-        await self.until(lambda: task.done() or list(self.root.glob('runs/*/ready.json')))
-        self.assertFalse(task.done(), task)
-        return task
-
-    async def until(self, condition):
-        async with asyncio.timeout(10):
-            while not condition():
-                await asyncio.sleep(.02)
-
-    def records(self, result):
-        return [record for name in result['segments'] for record in iter_segment_records(Path(result['root']) / name)]
-
-    def edit_report(self, result, **changes):
-        path = Path(result['root']) / 'result.json'
-        path.write_bytes(canonical(strict_json(path.read_bytes()) | changes))
 
 
 class LoopbackBinance:
@@ -324,7 +295,7 @@ class BybitEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(verified['liquidation_pushes_observed'])
         self.assertEqual(verified['topics_seen'], ['allLiquidation.ETHUSDT', 'publicTrade.BTC'])
 
-    async def test_failed_verification_leaves_no_export_and_retains_the_native_burst(self):
+    async def test_an_unknown_message_and_its_native_burst_stay_readable_and_damage_leaves_no_export(self):
         shipped = load(CONFIG / 'bybit-events.toml')
         self.config = replace(shipped, data_root=self.root)
         self.session = BybitSession()
@@ -335,9 +306,13 @@ class BybitEventTests(EventRuns, unittest.IsolatedAsyncioTestCase):
                            and record.receipt.connection_id.startswith('linear-')]
         self.assertEqual(linear_messages[-2:], [self.session.linear_control, LIQUIDATION])
 
+        verified = verify_run(result['root'])
+        self.assertEqual((verified['archive_verified'], verified['capture_status']), (True, 'failed'))
+        with (Path(result['root']) / result['segments'][0] / 'records.jsonl.gz').open('ab') as archive:
+            archive.write(b'x')
         export = self.root.parent / 'events.jsonl'
         before = set(export.parent.iterdir())
-        with self.assertRaisesRegex(ValueError, 'unplanned Bybit linear'):
+        with self.assertRaisesRegex(ValueError, 'checksum differs: .*records.jsonl.gz'):
             verify_run(result['root'], export=export)
         self.assertEqual(set(export.parent.iterdir()), before)
 

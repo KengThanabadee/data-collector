@@ -1,50 +1,19 @@
 """Operators run the Binance and Bybit event streams through the command line."""
-import base64
-import asyncio
-from contextlib import redirect_stdout
-import io
 from pathlib import Path
-import re
-import signal
-import subprocess
-import sys
-import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from data_collector.app import run
-from data_collector.cli import main
 from data_collector.contracts import RawRecord, canonical, strict_json
 from data_collector.segments import iter_segment_records
-from data_collector.writer import recover_session
-from tests.helpers import (CONFIG, BINANCE_EVENTS, BYBIT_LIQUIDATION, BYBIT_OPTION_TRADE, AppHarness,
-    BinanceEventSession, BybitEventSession, liquidation_push, tracking)
+from tests.helpers import (BINANCE, BINANCE_EVENTS, BYBIT, BYBIT_LIQUIDATION, BYBIT_OPTION_TRADE, CONFIG, PUSHES,
+    BinanceEventSession, BybitEventSession, EventCommands, tracking)
 
 
-BINANCE = CONFIG / 'binance-events.toml'
-BYBIT = CONFIG / 'bybit-events.toml'
-# Two of these pushes fill the smallest raw segment that a config accepts, 1 MiB.
-PUSHES = [liquidation_push(number, 300_000) for number in range(5)]
-LAST_PUSH = liquidation_push(5)
 GIB = 1024 ** 3
-# `capture` on the config named by argv[1], fed by PUSHES until the process is killed.
-UNBOUNDED_CAPTURE = '''import sys
-from tests.test_dc_event_cli import LAST_PUSH, PUSHES, EventCommandTests
-case = EventCommandTests()
-case.offset = case.reads = 0
-case.session = case.binance_session([*PUSHES, LAST_PUSH])
-case.capture_command(sys.argv[1])
-'''
 
 
-class EventCommandTests(AppHarness, unittest.TestCase):
-    def command(self, *argv):
-        output = io.StringIO()
-        with redirect_stdout(output):
-            code = main(list(argv))
-        return code, strict_json(output.getvalue().encode())
-
+class EventCommandTests(EventCommands, unittest.TestCase):
     def test_config_check_reports_the_binance_event_config_without_network(self):
         code, report = self.command('config-check', '--config', str(BINANCE))
         self.assertEqual(code, 0)
@@ -163,9 +132,16 @@ class EventCommandTests(AppHarness, unittest.TestCase):
             code, captured = self.capture(BYBIT, warmup_timeout_seconds='1')
         self.assertEqual((code, captured['error']), (1, 'TimeoutError: clock warmup timeout'))
         self.assertEqual(self.session.sockets, [])
+        self.assert_read_without_market_data(captured)
         self.session.ws_connect = AsyncMock(side_effect=OSError('network unavailable'))
         code, captured = self.capture(BYBIT, bootstrap_timeout_seconds='1')
         self.assertEqual((code, captured['error']), (1, 'TimeoutError: bybit initialization deadline'))
+        self.assert_read_without_market_data(captured)
+
+    def assert_read_without_market_data(self, captured):
+        code, report = self.command('verify-run', captured['root'])
+        self.assertEqual((code, report['capture_status'], report['ws_messages']), (0, 'failed', 0), report)
+        self.assertEqual(report['capture_error'], captured['error'])
 
     def test_a_subscription_that_is_never_confirmed_is_tried_again(self):
         self.session = BybitEventSession()
@@ -180,10 +156,10 @@ class EventCommandTests(AppHarness, unittest.TestCase):
         self.assertEqual((code, captured['status']), (0, 'raw_capture_complete'), captured)
         self.assertEqual((captured['connections'], captured['initialized_connections']), (3, 2))
 
-    def test_verify_run_says_what_a_folder_without_a_result_needs(self):
+    def test_verify_run_refuses_a_folder_that_holds_no_event_run(self):
         code, report = self.command('verify-run', str(self.root.parent))
         self.assertEqual(code, 1)
-        self.assertRegex(report['error'], 'no result.json in .*still recording.*#recover-a-run.*pre-cleanup-2026-11')
+        self.assertRegex(report['error'], 'no event run in .*pre-cleanup-2026-11')
 
     def test_verify_run_names_the_tag_that_still_reads_a_retired_run(self):
         run_root = self.root.parent / 'retired'
@@ -213,67 +189,6 @@ class EventCommandTests(AppHarness, unittest.TestCase):
         code, verified = self.command('verify-run', captured['root'], '--export', str(export))
         self.assertEqual(code, 0, verified)
         self.assertEqual(self.exported_pushes(captured, export)[-len(PUSHES):], PUSHES)
-
-    def test_records_of_a_killed_capture_come_back_and_the_data_root_takes_a_new_run(self):
-        config = self.config(BINANCE, duration_seconds='0', raw_segment_bytes='1048576')
-        process = subprocess.Popen([sys.executable, '-c', UNBOUNDED_CAPTURE, str(config)], cwd=CONFIG.parent)
-        try:
-            deadline = time.monotonic() + 30
-            while not any(base64.b64encode(LAST_PUSH) in path.read_bytes() for path in self.root.glob('runs/*/wal/*/*.wal')):
-                self.assertIsNone(process.poll())
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(.05)
-        finally:
-            process.kill()
-            process.wait()
-        self.assertEqual(process.returncode, -signal.SIGKILL)
-
-        killed, = self.root.glob('runs/*')
-        self.assertFalse((killed / 'result.json').exists())
-        session, = (killed / 'wal').iterdir()
-        segments = recover_session(session, killed / 'archive')
-        self.assertGreaterEqual(len(segments), 3)
-        pushes = [record.body for path in segments for record in iter_segment_records(path) if record.kind == 'ws_message']
-        self.assertEqual([body for body in pushes if body in PUSHES], PUSHES)
-        self.assertEqual(recover_session(session, killed / 'archive'), segments)
-
-        self.session = BinanceEventSession()
-        code, captured = self.capture(BINANCE)
-        self.assertEqual(code, 0, captured)
-        self.assertNotEqual(Path(captured['root']), killed)
-
-    @staticmethod
-    def binance_session(pushes):
-        session = BinanceEventSession()
-        session.pushes = pushes
-        return session
-
-    def config(self, shipped, **overrides):
-        """Write a copy of a shipped config whose data root is this test's root."""
-        values = dict(data_root='"data"', duration_seconds='1') | overrides
-        text = shipped.read_text()
-        for name, value in values.items():
-            text, count = re.subn(rf'^{name} = .*$', f'{name} = {value}', text, flags=re.M)
-            self.assertEqual(count, 1, name)
-        config = self.root.parent / shipped.name
-        config.write_text(text)
-        return config
-
-    def capture(self, shipped, **overrides):
-        """Run `capture` on a copy of a shipped config whose data root is this test's root."""
-        code, report = self.capture_command(self.config(shipped, **overrides))
-        self.assertEqual(Path(report['root']).parent.parent, self.root)
-        return code, report
-
-    def capture_command(self, config):
-        self.reads = 0
-        async def local_run(value, **kwargs):
-            # A run that does not end by itself is stopped like Ctrl-C, and its result then shows that.
-            async with asyncio.timeout(20):
-                return await run(value, session_factory=lambda: self.session, observer=self.observe,
-                    clock_read=self.clock_read, clock_wait=self.clock_wait, **kwargs)
-        with patch('data_collector.cli.run', side_effect=local_run):
-            return self.command('capture', '--config', str(config))
 
     def exported_pushes(self, captured, export):
         """Check the export holds every committed record, and return the pushed venue frames."""
