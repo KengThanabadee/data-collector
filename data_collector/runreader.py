@@ -16,10 +16,12 @@ from . import RETIRED_TAG
 from .binance_capture import EVENT_SCHEMA, SELECTED_SCHEMA
 from .contracts import Provenance, RawRecord, canonical, digest, strict_json
 from .journal import FRAME, MAGIC, Journal, JournalLimits, _hash_file, _publish_bytes
-from .segments import SegmentLimits, _mkdir, iter_segment_records, seal_segment
+from .segments import SegmentLimits, _mkdir, iter_segment_records, seal_segment, verify_segment
 from .writer import MAX_TERMINAL_BYTES, _archive_root, _check_reference, _context, _opened_bytes, _read_json, _reference
 
 RECORD_START = '{"channel":'  # Every stored record begins with it, because the names are sorted.
+RESULT_FIELDS = {'schema', 'profile', 'venue', 'environment', 'status', 'plans', 'topics_seen', 'frames', 'bytes', 'connections',
+    'initialized_connections', 'rejected_subscriptions', 'throttled_subscriptions', 'metadata_versions', 'socket_events'}
 
 
 @dataclass(frozen=True)
@@ -96,6 +98,8 @@ def read_run(root):
     if session is None:
         return _without_log(root, result, config)
     descriptor = _descriptor(session)
+    provenance = Provenance(**descriptor['provenance'])
+    _check_origin(root, provenance)
     recording = not (session / 'complete.json').exists() and not _seal_log(root, session, descriptor)
     # A run that ended just now has written its result meanwhile.
     result = None if recording else _result(root)
@@ -111,16 +115,14 @@ def read_run(root):
             notes.append('the recorder closed its log, but result.json is missing: '
                 'it was killed at its very end, or it is ending right now')
 
-    provenance = Provenance(**descriptor['provenance'])
-    _check_origin(root, provenance)
     segments = []
-    for reference in _committed(session, descriptor):
+    for ordinal, reference in enumerate(_committed(session, descriptor)):
         segment = _archive_root(root / 'archive', descriptor) / 'segments' / reference['context_sha256']
-        _check(segment / 'manifest.json', reference['manifest_sha256'])
+        with _named(session / 'committed' / f'{ordinal:08d}.json'):
+            _check(segment / 'manifest.json', reference['manifest_sha256'])
         segments.append(segment)
         for tail in strict_json((segment / 'manifest.json').read_bytes())['recovery_evidence']:
-            notes.append(f"the last write was cut off ({tail['reason']}): its {tail['tail_bytes']} bytes "
-                f"are no complete record and are kept in {segment / tail['tail_file']}")
+            notes.append(_kept_tail(segment / tail['tail_file'], tail))
     if result is not None:
         if Provenance(**result['provenance']) != provenance:
             raise ValueError(f'{root}/result.json and {session}/session.json belong to different runs')
@@ -143,7 +145,11 @@ def _described(root):
         kind = result.get('schema')
         if kind in (EVENT_SCHEMA, SELECTED_SCHEMA) and 'provenance' not in result:
             raise ValueError(_nothing(result))
+    elif not root.is_dir():
+        raise ValueError(f'no such folder: {root}')
     elif not (root / 'config.json').exists():
+        if (root / 'runs').is_dir() or any(root.glob('*/config.json')):
+            raise ValueError(f'{root} holds runs; give the folder of one run, runs/<id>')
         raise ValueError(f'no event run in {root}: it holds neither result.json nor config.json; '
             f'an older archive needs the tag {RETIRED_TAG}, see PLANS.md#read-an-older-archive')
     else:
@@ -166,7 +172,8 @@ def _without_log(root, result, config):
     if result is None or not result.get('segments'):
         # The recorder creates emergency.wal after its log has begun.
         if (root / 'emergency.wal').exists() or (root / 'archive').exists():
-            raise ValueError(f'missing on the disk: {root}/wal; without this log nothing says which segments the run has')
+            raise ValueError(f'missing on the disk: {root}/wal/*/session.json; '
+                'without it nothing says which segments the run has')
         if result is None:
             raise ValueError(f'nothing was recorded in {root}: the run is just starting, or it was stopped at its start')
         raise ValueError(_nothing(result))
@@ -181,7 +188,23 @@ def _without_log(root, result, config):
 
 
 def _result(root):
-    return _read(root / 'result.json') if (root / 'result.json').exists() else None
+    """result.json, if the run wrote one. No checksum covers this file, so its fields and its status are looked at."""
+    path = root / 'result.json'
+    if not path.exists():
+        return None
+    result = _read(path)
+    with _named(path):
+        if result.get('schema') in (EVENT_SCHEMA, SELECTED_SCHEMA):
+            fields = RESULT_FIELDS | ({'error'} if result.get('status') == 'failed' else set())
+            if (root / 'wal').exists() or (root / 'archive').exists():
+                fields |= {'provenance', 'segments'}  # A run that failed before it had a log has no such fields.
+            if missing := fields - result.keys():
+                raise ValueError(f"damaged, it lacks {', '.join(sorted(missing))}")
+            if result['status'] not in ('raw_capture_complete', 'failed'):
+                raise ValueError(f"damaged, its status is {result['status']!r}")
+            if 'provenance' in result:
+                Provenance(**result['provenance'])
+    return result
 
 
 def _session(root):
@@ -199,7 +222,7 @@ def _descriptor(session):
     with _named(path):
         if canonical(descriptor) != encoded or session.name != digest(canonical(descriptor['identity'])):
             raise ValueError('log identity differs')
-    for proof in sorted((session / 'opened').glob('*.json')):
+    for proof in sorted((session / 'opened').glob('[0-9]*.json')):  # macOS can add files named `._NAME` to a copy.
         with _named(proof):
             if proof.read_bytes() != _opened_bytes(descriptor, int(proof.stem)):
                 raise ValueError('does not match session.json')
@@ -211,7 +234,7 @@ def _committed(session, descriptor):
     # A run that is recording can add segments and close its log meanwhile, so the order here matters:
     # what is found first may not name more than what is read after it.
     closed = [path for path in (session / 'complete.json', session / 'recovered.json') if path.exists()]
-    found = len(list((session / 'committed').glob('*.json')))
+    found = len(list((session / 'committed').glob('[0-9]*.json')))
     references = []
     while (path := session / 'committed' / f'{len(references):08d}.json').exists():
         with _named(path):
@@ -258,7 +281,7 @@ def _seal_log(root, session, descriptor):
 def _log_has_begun(session, ordinal):
     """Whether the run has a log after its last finished segment. The recorder notes each new log in opened/."""
     path, proof = session / f'{ordinal:08d}.wal', session / 'opened' / f'{ordinal:08d}.json'
-    for later in (*session.glob('*.wal'), *(session / 'opened').glob('*.json')):
+    for later in (*session.glob('[0-9]*.wal'), *(session / 'opened').glob('[0-9]*.json')):
         if later.stem > path.stem:
             raise ValueError(f"missing on the disk: {session / 'committed' / proof.name}")
     if proof.exists():
@@ -286,15 +309,21 @@ def _seal(root, session, descriptor, ordinal):
     """Close one log the way the recorder does. The finished segments stay as they are."""
     path, identity, context = session / f'{ordinal:08d}.wal', descriptor['identity'], _context(descriptor, ordinal)
     archive = _archive_root(root / 'archive', descriptor)
+    segment = archive / 'segments' / context.context_id
+    finished = (segment / 'manifest.json').exists()
+    if finished:
+        # Only its commit is missing. Packing it again could give other bytes, because they
+        # depend on the zlib build. So this segment is listed as it is, if it is intact.
+        _check_segment(segment)
+        with _named(segment):
+            verify_segment(segment)
     with _named(path), Journal(path, venue=identity['venue'], environment=identity['environment'],
             limits=JournalLimits(**descriptor['journal_limits'])) as journal:
-        if not journal.state.records and journal.state.reason is None:
+        shortened = any(session.glob(f'{path.name}.recovery-*.json'))  # An earlier reader took a cut-off write out of it.
+        if not journal.state.records and journal.state.reason is None and not shortened:
             return
         _check_end(path, journal.state)
-        segment = archive / 'segments' / context.context_id
-        if (segment / 'manifest.json').exists():
-            # The segment was finished, and only its commit is missing. Packing it again could give
-            # other bytes, because they depend on the zlib build.
+        if finished:
             if _read(segment / 'manifest.json')['wal'] != journal.freeze(context.context_id):
                 raise ValueError(f'differs from its finished segment {segment}')
         else:
@@ -305,28 +334,51 @@ def _seal(root, session, descriptor, ordinal):
 
 
 def _check_end(path, state):
-    """Tell a write that was cut off, as a kill leaves it, from a log that was damaged later.
-
-    A kill can only leave the first part of one record at the very end. A complete record
-    behind the last good one means damage, and cutting the log there would lose records
-    without a word. Its length and checksum can be what is damaged, so the search goes by its text.
-    """
+    """Refuse a log that was damaged. A write that was cut off at its very end is no damage."""
     if state.reason is None:
         return
     with path.open('rb') as log:
         log.seek(state.valid_bytes)
-        rest = log.read().decode('latin-1')  # One character for each byte.
-    damaged = not state.reason.startswith('truncated_')
+        if _cut_off(state.reason, log.read()):
+            return
+    raise ValueError(f'damaged at byte {state.valid_bytes}, after {state.records} intact records '
+        f'({state.reason}); this file was left as it is')
+
+
+def _kept_tail(path, tail):
+    """Describe the bytes that a recovery took out of the log. The script of older versions did that with damage too."""
+    _check(path, tail['tail_sha256'])
+    rest = path.read_bytes()
+    if not _cut_off(tail['reason'], rest):
+        raise ValueError(f"{path}: an earlier recovery took these {len(rest)} bytes out of the log. They are damage "
+            f"({tail['reason']}) and no unfinished write, so intact records can be among them")
+    what = (f"the last write was cut off ({tail['reason']}): its {len(rest)} bytes" if rest.strip(b'\0')
+        else f'the log ends in {len(rest)} zero bytes, as a power cut can leave them: they')
+    return f'{what} are no complete record and are kept in {path}'
+
+
+def _cut_off(reason, rest):
+    """Tell a write that was cut off from damage, by the bytes behind the last good record.
+
+    A kill can only leave the first part of one record. A complete record in these bytes
+    means damage, and leaving them out would lose records without a word. Its length and checksum
+    can be what is damaged, so the search goes by its text. Zeros alone hold no record: a power
+    cut can leave them, when the file had grown before its data reached the disk.
+    """
+    if not rest.strip(b'\0'):
+        return True
+    rest = rest.decode('latin-1')  # One character for each byte.
+    if not reason.startswith('truncated_') or not RECORD_START.startswith(rest[FRAME.size:FRAME.size + len(RECORD_START)]):
+        return False
     at = rest.find(RECORD_START, FRAME.size)
-    while at >= 0 and not damaged:
+    while at >= 0:
         try:
-            damaged = 'record_id' in json.JSONDecoder().raw_decode(rest, at)[0]
+            if 'record_id' in json.JSONDecoder().raw_decode(rest, at)[0]:
+                return False
         except ValueError:
             pass  # This record is cut off.
         at = rest.find(RECORD_START, at + 1)
-    if damaged:
-        raise ValueError(f'damaged at byte {state.valid_bytes}, after {state.records} intact records '
-            f'({state.reason}); this file was left as it is')
+    return True
 
 
 def _writer_failure(root):

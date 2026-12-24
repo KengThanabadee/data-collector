@@ -5,6 +5,7 @@ Every run folder here is written by the real capture code against a fake venue.
 import asyncio
 import base64
 from dataclasses import replace
+import fcntl
 from functools import partial
 import gzip
 import itertools
@@ -15,12 +16,15 @@ import signal
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import aiohttp
+
 from data_collector.app import _bind_root
 from data_collector.config import load
-from data_collector.contracts import RawRecord, canonical, strict_json
+from data_collector.contracts import RawRecord, canonical, digest, strict_json
 from data_collector.journal import FRAME, MAGIC, Journal, _publish_bytes
 from data_collector.minute_files import utc
 from data_collector.runreader import read_run
@@ -95,6 +99,26 @@ class OtherZlib(gzip.GzipFile):
 def files(root):
     """Every file under a folder with its content."""
     return {str(path.relative_to(root)): path.read_bytes() for path in Path(root).rglob('*') if path.is_file()}
+
+
+def log_records(log):
+    """The complete records of one log file, encoded, in order."""
+    content, records, at = log.read_bytes(), [], len(MAGIC)
+    while at < len(content) and (end := at + FRAME.size + FRAME.unpack_from(content, at)[0]) <= len(content):
+        records.append(content[at + FRAME.size:end])
+        at = end
+    return records
+
+
+def write_log(log, records, rest=b''):
+    """Write a log file whose lengths and checksums are right, and `rest` behind its last record."""
+    frames = [FRAME.pack(len(record), bytes.fromhex(digest(record))) + record for record in records]
+    log.write_bytes(MAGIC + b''.join(frames) + rest)
+
+
+def edit_result(root, **changes):
+    path = Path(root) / 'result.json'
+    path.write_bytes(canonical(strict_json(path.read_bytes()) | changes))
 
 
 class RunReading(EventCommands):
@@ -185,11 +209,12 @@ class ReadRunTests(RunReading, unittest.TestCase):
         self.session.reject = True
         code, captured = self.capture(BINANCE, duration_seconds='0')
         self.assertEqual((code, captured['frames']), (1, 1), captured)
-        result = Path(captured['root']) / 'result.json'
-        result.write_bytes(canonical(strict_json(result.read_bytes()) | dict(frames=2)))
-        code, report, records = self.export(captured['root'])
-        self.assertEqual((code, records), (1, None))
-        self.assertRegex(report['error'], 'result.json counted 2 frames, and the archive holds 1')
+        for changes, message in ((dict(frames=2), 'result.json counted 2 frames, and the archive holds 1'),
+                (dict(frames=1, topics_seen=['!forceOrder@arr']), 'result.json names more topics')):
+            edit_result(captured['root'], **changes)
+            code, report, records = self.export(captured['root'])
+            self.assertEqual((code, records), (1, None))
+            self.assertRegex(report['error'], message)
 
     def test_a_killed_run_ends_at_its_last_complete_record_and_reads_the_same_twice(self):
         root = killed_run(self.root)
@@ -324,6 +349,33 @@ class UnfinishedRunTests(RunReading, unittest.TestCase):
                 self.assertEqual((code, records), (0, expected[2]), report)
                 self.assertEqual(report['notes'][0].split(' are kept in ')[0], expected[1]['notes'][0].split(' are kept in ')[0])
 
+    def test_a_log_that_ends_in_zeros_is_read_up_to_its_last_record(self):
+        """A power cut can leave them, when the file had grown before its data reached the disk. They hold no record."""
+        root = killed_run(self.root)
+        log, = root.glob('wal/*/00000002.wal')
+        write_log(log, log_records(log), bytes(4096))
+        first = self.export(root)
+        self.assertEqual((first[0], first[1].get('capture_status')), (0, 'killed'), first[1])
+        self.assertEqual(self.pushes(first[2]), SAVED_PUSHES)
+        self.assertRegex(' '.join(first[1]['notes']), 'the log ends in 4096 zero bytes')
+        self.assertEqual(self.export(root), first)
+
+    def test_files_that_macos_adds_to_a_copy_are_passed_over(self):
+        """On an exFAT disk and in a tar archive, macOS keeps a second file `._NAME` beside each file."""
+        self.session = BybitEventSession()
+        code, captured = self.capture(BYBIT)
+        self.assertEqual(code, 0, captured)
+        for root in (Path(captured['root']), killed_run(self.root.parent / 'killed')):
+            copy = root.with_name('copy')
+            shutil.copytree(root, copy)
+            for name in files(copy):
+                (copy / name).with_name('._' + Path(name).name).write_bytes(b'\0\5\x16\7AppleDouble')
+            expected = self.export(root, 'expected.jsonl')
+            self.assertEqual(expected[0], 0, expected[1])
+            code, report, records = self.export(copy)
+            self.assertEqual((code, report.get('capture_status'), records),
+                (0, expected[1]['capture_status'], expected[2]), report)
+
     def test_a_run_that_the_old_recovery_script_finished_reads_the_same(self):
         expected = self.export(killed_run(self.root), 'expected.jsonl')
         root = killed_run(self.root.parent / 'recovered')
@@ -345,12 +397,25 @@ class UnfinishedRunTests(RunReading, unittest.TestCase):
         with patch.object(Journal, '_write_all', full_disk), patch('sys.stderr'):
             code, captured = self.capture(BINANCE, duration_seconds='0', raw_segment_bytes='1048576')
         self.assertEqual((code, captured['error']), (1, 'ValueError: archive writer failed'))
+        interrupted = self.root.parent / 'interrupted'
+        shutil.copytree(captured['root'], interrupted)
         code, report, records = self.export(captured['root'])
         self.assertEqual((code, report['capture_status'], report['capture_error']),
             (0, 'failed', 'ValueError: archive writer failed'), report)
         self.assertIn('emergency.wal says why the log could not go on: OSError', report['notes'])
         self.assertIn('100036 bytes', ' '.join(report['notes']))
         self.assertEqual(self.pushes(records), PUSHES[:4])
+
+        # A first reader that stopped after it had shortened the log. No record is left in this log then.
+        recover_tail = Journal.recover_tail
+        def stop(stage):
+            if stage == 'after_truncate':
+                raise OSError('the reader stops here')
+        with patch.object(Journal, 'recover_tail', lambda journal: recover_tail(journal, checkpoint=stop)):
+            self.assertEqual(self.export(interrupted)[0], 1)
+        code, again, same = self.export(interrupted)
+        self.assertEqual((code, same), (0, records), again)
+        self.assertIn('100036 bytes', ' '.join(again['notes']))
 
     def test_a_run_whose_first_write_failed_recorded_nothing(self):
         write = Journal._write_all
@@ -451,6 +516,112 @@ class DamagedRunTests(RunReading, unittest.TestCase):
         log.write_bytes(content)
         self.assertEqual(self.pushes(self.export(original)[2]), SAVED_PUSHES)
 
+    def test_damage_at_the_start_of_the_last_record_is_no_cut_off_write(self):
+        """A kill leaves the beginning of the record as it was written."""
+        root = killed_run(self.root)
+        log, = root.glob('wal/*/00000002.wal')
+        *records, last = log_records(log)
+        frame = FRAME.pack(len(last), bytes.fromhex(digest(last))) + last
+        for name, rest in (('overwritten', b'\0\x7f\0\0' + bytes(range(56)) + frame[60:]), ('removed', frame[:2] + frame[22:])):
+            with self.subTest(name):
+                write_log(log, records, rest)
+                self.assert_refused(root, '00000002.wal: damaged at byte [0-9]+', unchanged=True)
+
+    def test_a_run_that_the_old_recovery_script_cut_short_is_refused(self):
+        """The script cut the log at the first damaged record. The intact records behind it are only in the file it kept."""
+        root = killed_run(self.root)
+        log, = root.glob('wal/*/00000002.wal')
+        changed = bytearray(log.read_bytes())
+        changed[len(MAGIC) + 500] ^= 1
+        log.write_bytes(changed)
+        recover_session(log.parent, root / 'archive')
+        kept, = root.glob('archive/**/*.tail-*.bin')
+        self.assert_refused(root, f'{kept}: .*damage', unchanged=True)
+
+    def test_a_record_that_does_not_belong_here_is_refused(self):
+        root = killed_run(self.root)
+        log, = root.glob('wal/*/00000002.wal')
+        original, records = log.read_bytes(), log_records(log)
+        stranger = RawRecord.from_bytes(records[-1])
+        stranger = replace(stranger, provenance=replace(stranger.provenance, universe_sha256='f' * 64)).to_bytes()
+        for number, (changed, message) in enumerate(((records[1:], 'raw receipt discontinuity'),
+                ([*records[:-1], stranger], 'raw provenance differs'))):
+            with self.subTest(message):
+                copy = self.root.parent / str(number)
+                shutil.copytree(root, copy)
+                write_log(copy / log.relative_to(root), changed)
+                self.assert_refused(copy, message)
+        self.assertEqual(log.read_bytes(), original)
+
+    def test_a_finished_segment_is_listed_only_when_it_is_intact_and_equals_its_log(self):
+        root = killed_run(self.root, 'commit')
+        log, = root.glob('wal/*/00000000.wal')
+        for name, message in (('records.jsonl.gz', 'checksum differs: {path}'), ('manifest.json', '{path.parent}')):
+            with self.subTest(damaged=name):
+                path, = root.glob(f'archive/**/{name}')
+                content = path.read_bytes()
+                changed = bytearray(content)
+                changed[len(changed) // 2] ^= 1
+                path.write_bytes(changed)
+                self.assert_refused(root, message.format(path=path), unchanged=True)
+                path.write_bytes(content)
+        write_log(log, log_records(log)[:-1])
+        log.with_name('00000000.wal.sealed.json').unlink()
+        self.assert_refused(root, '00000000.wal: differs from its finished segment')
+        self.assertEqual(list(root.glob('wal/*/committed/*')), [])
+
+    def test_changed_settings_or_code_are_found_before_the_log_is_packed(self):
+        root = killed_run(self.root)
+        for pattern in ('config.json', 'source/*/runreader.py'):
+            with self.subTest(file=pattern):
+                path, = root.glob(pattern)
+                content = path.read_bytes()
+                path.write_bytes(content.replace(b'a', b'b', 1) if pattern != 'config.json'
+                    else content.replace(b'"warmup_timeout_seconds"', b'"warmup_timeout_secondz"'))
+                self.assert_refused(root, f'checksum differs: {path}', unchanged=True)
+                path.write_bytes(content)
+
+    def test_a_changed_byte_in_result_json_is_named(self):
+        """This file has no checksum, so its fields and its status say whether it is what the recorder wrote."""
+        self.session = BybitEventSession()
+        code, captured = self.capture(BYBIT)
+        self.assertEqual(code, 0, captured)
+        failed, _ = self.failed_run()
+        unused = {'root', 'schema', 'elapsed_seconds', 'stop_reason'}
+        for root, names in ((Path(captured['root']), [*captured.keys() - unused, 'raw_capture_complete', 'config_sha256']),
+                (failed, ['error', 'failed', 'provenance'])):
+            path = root / 'result.json'
+            content = path.read_bytes()
+            for name in names:
+                with self.subTest(ended=root == failed, name=name):
+                    path.write_bytes(content.replace(f'"{name}"'.encode(), f'"{name[:-1]}~"'.encode(), 1))
+                    self.assertNotEqual(path.read_bytes(), content)
+                    self.assert_refused(root, f'^{path}: ', unchanged=True)
+            path.write_bytes(content)
+            self.assertEqual(self.command('verify-run', str(root))[0], 0)
+
+    def test_result_json_that_differs_from_the_disk_is_refused(self):
+        self.session = self.binance_session(PUSHES)
+        code, captured = self.capture(BINANCE, raw_segment_bytes='1048576')
+        self.assertEqual((code, len(captured['segments'])), (0, 3), captured)
+        result = Path(captured['root']) / 'result.json'
+        content = result.read_bytes()
+        stranger = captured['provenance'] | dict(universe_sha256='f' * 64)
+        for changes, message in ((dict(segments=captured['segments'][:-1]), 'result.json lists 2 segments, and 3 are on the disk'),
+                (dict(provenance=stranger), 'result.json and .* belong to different runs'),
+                (dict(frames=captured['frames'] + 1), f'{result}: capture counters differ'),
+                (dict(plans=[]), f'{result}: capture plan differs')):
+            with self.subTest(message):
+                edit_result(captured['root'], **changes)
+                self.assert_refused(Path(captured['root']), message, unchanged=True)
+                result.write_bytes(content)
+
+    def test_a_folder_that_is_not_one_run_says_what_to_give_instead(self):
+        killed_run(self.root)
+        for folder in (self.root, self.root / 'runs'):
+            self.assert_refused(folder, f'{folder} holds runs.*runs/<id>')
+        self.assert_refused(self.root / 'nothing', f'no such folder: {self.root}/nothing')
+
     def test_a_file_that_differs_from_its_checksum_is_named(self):
         original = killed_run(self.root)
         self.assertEqual(self.command('verify-run', str(original))[0], 0)
@@ -472,6 +643,11 @@ class DamagedRunTests(RunReading, unittest.TestCase):
                 path.write_bytes(path.read_bytes().replace(b'"schema":"dc.writer', b'"schema":"dc.wrlter')
                     if name != 'committed/00000001.json' else path.read_bytes().replace(b'"ordinal":1', b'"ordinal":2'))
                 self.assert_refused(root, str(path) if name != 'session.json' else 'session.json', unchanged=True)
+        # The checksum itself can be what changed. Then the manifest is intact, so the message names both files.
+        path, = original.glob('wal/*/committed/00000001.json')
+        reference = strict_json(path.read_bytes())
+        path.write_bytes(canonical(reference | dict(manifest_sha256='0' * 64)))
+        self.assert_refused(original, f'^{path}: checksum differs: .*manifest.json', unchanged=True)
 
     def test_a_missing_file_is_named(self):
         for name in ('00000002.wal', 'committed/00000000.json', 'committed/00000001.json'):
@@ -494,6 +670,15 @@ class DamagedRunTests(RunReading, unittest.TestCase):
         segment = sorted(root.glob('archive/**/segments/*'))[0]
         shutil.rmtree(segment)
         self.assert_refused(root, f'missing on the disk: {segment}/manifest.json')
+        root = killed_run(self.root.parent / 'tail')
+        self.assertEqual(self.command('verify-run', str(root))[0], 0)
+        path, = root.glob('archive/**/*.tail-*.bin')
+        path.unlink()
+        self.assert_refused(root, f'missing on the disk: {path}', unchanged=True)
+        root = killed_run(self.root.parent / 'session')
+        path, = root.glob('wal/*/session.json')
+        path.unlink()
+        self.assert_refused(root, r'missing on the disk: .*/wal/\*/session.json', unchanged=True)
 
     def test_a_segment_that_result_json_lists_and_the_disk_does_not_hold_is_named(self):
         root, captured = self.failed_run()
@@ -570,6 +755,48 @@ class ReadBesideTheRecorderTests(EventRuns, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['status'], 'raw_capture_complete', result)
         self.assertIn(later, [record.body for record in self.records(result)])
         self.assertEqual((await self.verify(root))[0], 0)
+
+    async def test_a_recorder_that_is_just_starting_is_not_taken_for_another_reader(self):
+        """Between creating emergency.wal and locking it, only the empty file says that a recorder is there."""
+        answers = []
+        def flock(file, operation):
+            for path in self.root.glob('runs/*/emergency.wal'):
+                if not answers and path.stat().st_size == 0:
+                    answers.append(None)
+                    answers[0] = self.command('verify-run', str(path.parent))
+            fcntl.flock(file, operation)
+        with patch('data_collector.journal.fcntl', SimpleNamespace(**vars(fcntl) | dict(flock=flock))):
+            task = await self.capture_until_ready()
+        (code, report), = answers
+        self.assertEqual((code, report.get('capture_status'), report.get('records')), (1, 'recording', 0), report)
+        task.cancel()
+        self.assertEqual((await asyncio.wait_for(task, 10))['status'], 'raw_capture_complete')
+
+    async def test_an_outage_is_one_gap_with_its_first_cause(self):
+        connect, attempts = self.session.ws_connect, []
+        async def unreliable(url, **kwargs):
+            attempts.append(url)
+            if len(attempts) in (2, 3):
+                raise OSError('network unavailable')
+            return await connect(url, **kwargs)
+        self.session.ws_connect, self.session.pushes = unreliable, ()
+        with (patch('data_collector.binance_budget.Budget.connect', return_value=True),
+                patch('data_collector.binance_capture.random.uniform', return_value=0)):
+            task = await self.capture_until_ready()
+            self.session.sockets[0][1].incoming.put_nowait(aiohttp.WSMessage(aiohttp.WSMsgType.CLOSE, 1000, 'restart'))
+            await self.until(lambda: len(self.session.sockets) == 2)
+            socket = self.session.sockets[1][1]
+            await self.until(lambda: socket.sent)
+            socket.put(liquidation_push(99))  # The recorder notes the end of the gap before it takes this one.
+            await self.until(socket.incoming.empty)
+            task.cancel()
+            result = await asyncio.wait_for(task, 10)
+        self.assertEqual((result['status'], len(attempts)), ('raw_capture_complete', 4), result)
+        rows = read_run(result['root']).intervals()
+        self.assertEqual([(row.recorded, row.reason) for row in rows], [(False, 'connection_start'), (True, None),
+            (False, 'ConnectionError'), (True, None), (False, 'connection_end')])
+        self.assertEqual([row.end_utc_ns for row in rows], [*(row.start_utc_ns for row in rows[1:]), None])
+        self.assertNotEqual(rows[1].connection_id, rows[3].connection_id)
 
     async def test_a_killed_run_is_read_while_the_next_run_records_in_the_same_data_root(self):
         killed = await asyncio.to_thread(killed_run, self.root)

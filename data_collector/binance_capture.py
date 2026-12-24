@@ -369,7 +369,7 @@ def verify(run,*,export=None):
     if report is not None and (report['schema']!=(EVENT_SCHEMA if event_streams else SELECTED_SCHEMA)
             or report['profile']!=(EVENT_PROFILE if event_streams else SELECTED_PROFILE) or report['plans']!=routes
             or (report['venue'],report['environment'])!=(config['venue'],config['environment'])):
-        raise ValueError('capture plan differs from config')
+        raise ValueError(f'{root}/result.json: capture plan differs from config')
     by_route={p['id']:p for p in routes};states={};requests={};metadata_responses={}
     count=frames=byte_count=versions=rejected=throttled=connections=initialized=socket_events=0
     topics_seen=set();ready=False;ended=False;first=last=None;controls=[];unknown=[];notes=list(run.notes)
@@ -449,7 +449,8 @@ def verify(run,*,export=None):
         if report is not None and not complete:
             notes+=_count_differences(root,report,actual,topics_seen,sum(not state['requested'] for state in states.values()))
         if complete:
-            if any(report[k]!=v for k,v in actual.items()) or report['topics_seen']!=sorted(topics_seen):raise ValueError('capture counters differ from raw')
+            if any(report[k]!=v for k,v in actual.items()) or report['topics_seen']!=sorted(topics_seen):
+                raise ValueError(f'{root}/result.json: capture counters differ from raw')
             if not ready or not ended or rejected or (not event_streams and first is None):
                 raise ValueError('complete capture lacks initialization/metadata or has rejected subscriptions')
             if event_streams and any(not state['closed'] for state in states.values()):
