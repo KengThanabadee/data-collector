@@ -163,7 +163,7 @@ One command reads a run after each of these endings: [`verify-run RUN_ROOT`](#ch
 | 10,000 segments, which is about 7 days, or a disk write failed | `failed`, `archive writer failed` |
 | Killed: `kill` or out of memory | no result, and no `result.json` in the run folder |
 
-A power cut leaves no `result.json` either. What it does to the end of the log was not tested. `verify-run` reads the run as after a kill when the last record is only cut off, or when only zeros follow the last complete record, and `notes` says so. It reports anything else as damage.
+A power cut leaves no `result.json` either. What it does to the end of the log was not tested. `verify-run` reads the run as after a kill when the last record is only cut off, or when only zeros follow the last complete record, and `notes` says so. The first part of a record with zeros behind it can also read as cut off. No complete record is lost by that, and `verify-run` reports other bytes as damage.
 
 A *segment* is one finished piece of the archive. The run closes one every minute, or sooner when 8 MiB is full.
 

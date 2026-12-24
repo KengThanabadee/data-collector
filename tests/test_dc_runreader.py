@@ -529,14 +529,26 @@ class DamagedRunTests(RunReading, unittest.TestCase):
 
     def test_a_run_that_the_old_recovery_script_cut_short_is_refused(self):
         """The script cut the log at the first damaged record. The intact records behind it are only in the file it kept."""
-        root = killed_run(self.root)
-        log, = root.glob('wal/*/00000002.wal')
-        changed = bytearray(log.read_bytes())
-        changed[len(MAGIC) + 500] ^= 1
-        log.write_bytes(changed)
-        recover_session(log.parent, root / 'archive')
-        kept, = root.glob('archive/**/*.tail-*.bin')
-        self.assert_refused(root, f'{kept}: .*damage', unchanged=True)
+        original = killed_run(self.root)
+        log, = original.glob('wal/*/00000002.wal')
+        records = log_records(log)
+        first_end = len(MAGIC) + FRAME.size + len(records[0])
+        last_end = len(MAGIC) + sum(FRAME.size + len(record) for record in records)
+        for number, (name, places) in enumerate({
+                'one byte in the first record': [len(MAGIC) + 500],
+                'the last byte of the last whole record': [last_end - 1],
+                'the length and the last byte of the first record': [len(MAGIC), first_end - 1]}.items()):
+            with self.subTest(name):
+                root = self.root.parent / f'script-{number}'
+                shutil.copytree(original, root)
+                copy = root / log.relative_to(original)
+                changed = bytearray(copy.read_bytes())
+                for place in places:
+                    changed[place] ^= 1
+                copy.write_bytes(changed)
+                recover_session(copy.parent, root / 'archive')
+                kept, = root.glob('archive/**/*.tail-*.bin')
+                self.assert_refused(root, f'{kept}: .*damage', unchanged=True)
 
     def test_a_record_that_does_not_belong_here_is_refused(self):
         root = killed_run(self.root)
