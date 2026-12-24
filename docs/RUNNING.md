@@ -201,7 +201,7 @@ A run that did not end cleanly shows four more fields:
 
 Each record is first written to a *write-ahead log*, a file that only grows, under `wal/`. After a kill or a failed write, the newest records are only there. `verify-run` then packs them into a normal segment before it reads the run. It does this once, and it needs to write into the run folder for it. A run that is still recording is never written to, and reading it does not disturb it.
 
-To keep a copy on another machine, copy the whole folder of a finished run and run `verify-run` on the copy. The lock that marks a recording is not copied, so a copy taken too early reads as `killed`.
+To keep a copy on another machine, copy the whole folder of a finished run and run `verify-run` on the copy. The lock that marks a recording is not copied, so a copy taken too early reads as `killed` or as damaged.
 
 `verify-run` also reads old runs of the Binance top-20 capture (`dc.binance-selected/1`), which is no longer recorded. It refuses every other old kind of run and names the tag `pre-cleanup-2026-11`. Check out that tag to verify those.
 

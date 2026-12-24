@@ -132,9 +132,16 @@ class EventCommandTests(EventCommands, unittest.TestCase):
             code, captured = self.capture(BYBIT, warmup_timeout_seconds='1')
         self.assertEqual((code, captured['error']), (1, 'TimeoutError: clock warmup timeout'))
         self.assertEqual(self.session.sockets, [])
+        self.assert_read_without_market_data(captured)
         self.session.ws_connect = AsyncMock(side_effect=OSError('network unavailable'))
         code, captured = self.capture(BYBIT, bootstrap_timeout_seconds='1')
         self.assertEqual((code, captured['error']), (1, 'TimeoutError: bybit initialization deadline'))
+        self.assert_read_without_market_data(captured)
+
+    def assert_read_without_market_data(self, captured):
+        code, report = self.command('verify-run', captured['root'])
+        self.assertEqual((code, report['capture_status'], report['ws_messages']), (0, 'failed', 0), report)
+        self.assertEqual(report['capture_error'], captured['error'])
 
     def test_a_subscription_that_is_never_confirmed_is_tried_again(self):
         self.session = BybitEventSession()
