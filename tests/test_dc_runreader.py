@@ -7,6 +7,7 @@ import base64
 from dataclasses import replace
 from functools import partial
 import gzip
+import itertools
 import os
 from pathlib import Path
 import shutil
@@ -432,14 +433,17 @@ class DamagedRunTests(RunReading, unittest.TestCase):
             frames.append(at)
             at += FRAME.size + FRAME.unpack_from(content, at)[0]
         self.assertGreaterEqual(len(frames), 3)
-        places = dict(first_length=frames[0] + 1, first_checksum=frames[0] + 10, first_body=frames[0] + 500,
-            last_length=frames[-1] + 1, last_length_smaller=frames[-1] + 3, last_checksum=frames[-1] + 10,
-            last_body=frames[-1] + 500)
+        # Which bytes change, and by which bit. A length that points behind the end looks like a write that was cut off.
+        places = dict(checksum=([10], 1), body=([500], 1), length=([1], 1), length_smaller=([3], 1),
+            length_behind_the_end=([1], 0x10), length_behind_the_end_and_body=([1, 500], 0x10))
         for ending, end in (('cut off', len(content)), ('at a record', at)):
-            for name, place in places.items():
-                with self.subTest(ending=ending, place=name):
+            for number, (name, (offsets, bit)) in itertools.product((0, -1), places.items()):
+                if number == -1 and len(offsets) == 2:
+                    continue  # Nothing intact is left to find then.
+                with self.subTest(ending=ending, record=number, place=name):
                     changed = bytearray(content[:end])
-                    changed[place] ^= 1
+                    for offset in offsets:
+                        changed[frames[number] + offset] ^= bit
                     log.write_bytes(changed)
                     self.assert_refused(original, '00000002.wal: damaged at byte [0-9]+', unchanged=True)
         log.write_bytes(content[:4])

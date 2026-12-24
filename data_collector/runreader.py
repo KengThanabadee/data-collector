@@ -8,7 +8,7 @@ turned into a normal segment first. Damage is an error that names the file.
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 import fcntl
-import hashlib
+import json
 import os
 from pathlib import Path
 
@@ -19,7 +19,7 @@ from .journal import FRAME, MAGIC, Journal, JournalLimits, _hash_file, _publish_
 from .segments import SegmentLimits, _mkdir, iter_segment_records, seal_segment
 from .writer import MAX_TERMINAL_BYTES, _archive_root, _check_reference, _context, _opened_bytes, _read_json, _reference
 
-RECORD_START = canonical(dict(channel=''))[:-3]  # Every stored record begins with its channel.
+RECORD_START = '{"channel":'  # Every stored record begins with it, because the names are sorted.
 
 
 @dataclass(frozen=True)
@@ -307,20 +307,22 @@ def _seal(root, session, descriptor, ordinal):
 def _check_end(path, state):
     """Tell a write that was cut off, as a kill leaves it, from a log that was damaged later.
 
-    A kill can only leave the first part of one record at the very end. A record behind it
-    or a complete record with another checksum means damage, and cutting the log there
-    would lose records without a word.
+    A kill can only leave the first part of one record at the very end. A complete record
+    behind the last good one means damage, and cutting the log there would lose records
+    without a word. Its length and checksum can be what is damaged, so the search goes by its text.
     """
     if state.reason is None:
         return
     with path.open('rb') as log:
         log.seek(state.valid_bytes)
-        rest = log.read()
+        rest = log.read().decode('latin-1')  # One character for each byte.
     damaged = not state.reason.startswith('truncated_')
     at = rest.find(RECORD_START, FRAME.size)
     while at >= 0 and not damaged:
-        length, checksum = FRAME.unpack_from(rest, at - FRAME.size)
-        damaged = hashlib.sha256(rest[at:at + length]).digest() == checksum
+        try:
+            damaged = 'record_id' in json.JSONDecoder().raw_decode(rest, at)[0]
+        except ValueError:
+            pass  # This record is cut off.
         at = rest.find(RECORD_START, at + 1)
     if damaged:
         raise ValueError(f'damaged at byte {state.valid_bytes}, after {state.records} intact records '
