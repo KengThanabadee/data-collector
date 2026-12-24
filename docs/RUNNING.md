@@ -154,16 +154,16 @@ One command reads a run after each of these endings: [`verify-run RUN_ROOT`](#ch
 
 | What happened | What you see |
 |---|---|
-| Ctrl-C, or a limit in the config | `status` is `raw_capture_complete` |
+| Ctrl-C, or a limit in the config | `status` is `raw_capture_complete`. In the first minute, before every feed is confirmed, it is `failed`, `stopped before initialization` |
 | The clock is not confirmed within 3 minutes of the start | `failed`, `clock warmup timeout`. No market data was recorded; fix chrony and start again |
 | The venue cannot be reached at the start, for 3 minutes (Bybit) or 10 (Binance) | `failed`, `initialization deadline`. No market data was recorded; start again |
 | The disk is nearly full, or the venue rejects a subscription | `failed`, and `error` says why. If the disk was too full at the start, nothing was recorded; free some space and start again |
 | 127 connection attempts in one run, or one write took over 5 seconds | `failed`, `venue archive ingress stopped` |
-| The venue sent a message of an unknown kind | `failed`, `unplanned ...` |
+| The venue sent a message of an unknown kind | `failed`, and `error` says what was wrong with it, for example `unplanned ...` |
 | 10,000 segments, which is about 7 days, or a disk write failed | `failed`, `archive writer failed` |
 | Killed: `kill` or out of memory | no result, and no `result.json` in the run folder |
 
-A power cut leaves no `result.json` either. What it does to the end of the log was not tested: `verify-run` may then report damage.
+A power cut leaves no `result.json` either. What it does to the end of the log was not tested. If only zeros follow the last complete record, `verify-run` reads the records before them and says so in `notes`. It reports anything else as damage.
 
 A *segment* is one finished piece of the archive. The run closes one every minute, or sooner when 8 MiB is full.
 
@@ -173,7 +173,7 @@ A *segment* is one finished piece of the archive. The run closes one every minut
 
 ### Check a run
 
-Keep the whole run folder. `verify-run` reads every stored message again, compares it with the checksums, and checks the subscriptions against the config. It finds out by itself how the run ended.
+Every run is a folder `runs/<id>` in the data root. A killed run did not print its name: take the folder that was created last. Keep the whole run folder. `verify-run` reads every stored message again, compares it with the checksums, and checks the subscriptions against the config. It finds out by itself how the run ended.
 
 ```sh
 .venv/bin/python -m data_collector verify-run RUN_ROOT
@@ -186,24 +186,29 @@ Keep the whole run folder. `verify-run` reads every stored message again, compar
 | `killed` | the program ended without writing a result | 0 |
 | `recording` | the run is still going on; only its finished segments were read | 1 |
 
-Exit code 0 means that the run is over and everything it saved is intact. **Look at `capture_status` to see whether the run also ended well.** The exit code is 1, with an `error` and nothing else, when a file is damaged or missing and when the run recorded nothing. The error names the damaged file. `iter_segment_records(folder)` in `data_collector.segments` still reads each segment folder that is intact.
+Exit code 0 means that the run is over and everything it saved is intact. **Look at `capture_status` to see whether the run also ended well.** The exit code is 1, with an `error` and nothing else, when the run recorded nothing, and when a file that holds records, settings, the collector's code or the result is damaged or missing. The error names the damaged file. Two kinds of files are not checked: the logs of finished segments, which are second copies, and small files without data, such as `ready.json`.
+
+You can still read each segment that is intact, with `iter_segment_records(folder)` in `data_collector.segments`. The segment folders are in `archive/v2/.../segments/`. Their names are checksums; the numbered files in `wal/<session>/committed/` give their order.
 
 - `archive_verified` means the stored data is intact.
 - `feed_plan_initialization_verified` is true only when the run also started and ended cleanly. A failed run can have intact data and still show false here.
+- `ws_messages` counts the messages from the venue. 0 means that the run holds no market data.
 - `topics_seen` lists the feeds that sent something. A quiet feed can be missing from the list without a fault.
 
 A run that did not end cleanly shows four more fields:
 
 - `capture_error` is the fault that ended a failed run.
 - `last_record_utc` is the time of the last record. The data of a killed run ends there.
-- `intervals` says for each connection when it recorded and when it had a gap. `end_utc` is `null` when no record marks the end, as after a kill. The time from `last_record_utc` until `gap_end` of the next run is then a gap that no record describes.
+- `intervals` says for each connection when it recorded and when it had a gap. A gap can hold messages; it means that some may be missing. `end_utc` is `null` when no record marks the end, as after a kill. The time from `last_record_utc` until `gap_end` of the next run is then a gap that no record describes.
 - `notes` names what else you should know, for example a last write that the kill cut off. Its bytes are no complete record, and they are kept beside the data.
 
 Each record is first written to a *write-ahead log*, a file that only grows, under `wal/`. After a kill or a failed write, the newest records are only there. `verify-run` then packs them into a normal segment before it reads the run. It does this once, and it needs to write into the run folder for it. A run that is still recording is never written to, and reading it does not disturb it.
 
+**Run `verify-run` on the machine that records, or on a copy.** Through a shared folder the lock of the recorder may not be visible. The reader would then take the run for a killed one and write into it, which can end the recording. A killed run also cannot be packed on an exFAT disk, which has no hard links (second names for one file); copy it to another disk first.
+
 To keep a copy on another machine, copy the whole folder of a finished run and run `verify-run` on the copy. The lock that marks a recording is not copied, so a copy taken too early reads as `killed` or as damaged.
 
-`verify-run` also reads old runs of the Binance top-20 capture (`dc.binance-selected/1`), which is no longer recorded. It refuses every other old kind of run and names the tag `pre-cleanup-2026-11`. Check out that tag to verify those.
+`verify-run` also reads old runs of the Binance top-20 capture (`dc.binance-selected/1`), which is no longer recorded. It refuses the other old kinds and names the tag `pre-cleanup-2026-11`. Check out that tag to verify those. One exception: a killed Binance `discover` run left the same settings as a top-20 run, so it is read like one.
 
 ### Export for other repositories
 

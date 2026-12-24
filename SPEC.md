@@ -136,11 +136,11 @@ If the main log cannot be written, the reason goes to a second log, `emergency.w
 
 ### Verification
 
-`verify-run` reads a run again from its files and finds out how it ended: cleanly, failed, killed or still recording. It checks every checksum, the numbering of the records, the subscriptions against the config, and the counts in `result.json`.
+`verify-run` reads a run again from its files and finds out how it ended: cleanly, failed, killed or still recording. It checks the checksums of the segments, the settings, the collector's code and the log that is in no segment yet, the numbering of the records, the subscriptions against the config, and the counts in `result.json`.
 
 - **The data comes from the disk.** Each finished segment has an entry in `wal/<session>/committed/`. `result.json` is only compared with these entries, because a failed run can list fewer segments and count fewer messages than it saved. Such a difference is reported. More messages in `result.json` than on the disk is damage.
 - **Records that are only in the log become a segment first.** The recorder locks the log of its run for as long as it records. The reader writes only after it got this lock itself, so it never writes into a run that is still recording.
-- **Damage is an error that names the file.** The answer is never shorter instead. A kill can only leave the first part of one record at the very end of the log. The reader keeps these bytes as a `.tail-` file and reports them. Anything else that does not match its checksum is damage, and the log is then left as it is.
+- **Damage is an error that names the file.** The answer is never shorter instead. A kill can only leave the first part of one record at the very end of the log. A power cut can leave zeros there, which hold no record. The reader keeps these bytes as a `.tail-` file and reports them. Anything else in the log that does not match its checksum is damage, and the log is then left as it is.
 
 ## 4. Stable formats
 
